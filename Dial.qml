@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 
 // A 270-degree circular arc dial based on the SpeedTestOverlay pattern.
 // Used in the system panel for CPU, GPU, and RAM readouts.
@@ -15,9 +16,9 @@ Item {
   property string valueText: ""
   property string subText: ""
   property int severity: 0
-  property color baseColor: Color.foreground
-  property color accentColor: Color.accent
-  property color hotColor: Color.urgent
+  property color baseColor: Commons.Color.foreground
+  property color accentColor: Commons.Color.accent
+  property color hotColor: Commons.Color.urgent
   property color valueColor: {
     if (severity >= 2) return hotColor
     if (severity === 1) return Qt.rgba(baseColor.r + (hotColor.r - baseColor.r) * 0.6,

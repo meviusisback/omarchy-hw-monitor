@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 // First-class Omarchy system popup panel displaying visual telemetry for CPU,
@@ -48,8 +49,8 @@ KeyboardPanel {
     }
   }
 
-  readonly property color baseColor: root.bar ? root.bar.foreground : Color.foreground
-  readonly property color hotColor: root.bar ? root.bar.urgent : Color.urgent
+  readonly property color baseColor: root.bar ? root.bar.foreground : Commons.Color.foreground
+  readonly property color hotColor: root.bar ? root.bar.urgent : Commons.Color.urgent
   readonly property color dimColor: Qt.darker(baseColor, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
@@ -67,9 +68,9 @@ KeyboardPanel {
   function accentMix(amount) {
     if (!(amount > 0)) return baseColor
     var t = Math.min(1, amount)
-    return Qt.rgba(baseColor.r + (Color.accent.r - baseColor.r) * t,
-                   baseColor.g + (Color.accent.g - baseColor.g) * t,
-                   baseColor.b + (Color.accent.b - baseColor.b) * t,
+    return Qt.rgba(baseColor.r + (Commons.Color.accent.r - baseColor.r) * t,
+                   baseColor.g + (Commons.Color.accent.g - baseColor.g) * t,
+                   baseColor.b + (Commons.Color.accent.b - baseColor.b) * t,
                    baseColor.a)
   }
 
@@ -212,7 +213,7 @@ KeyboardPanel {
             Text {
               textFormat: Text.PlainText
               text: ""
-              color: Color.accent
+              color: Commons.Color.accent
               font.family: root.fontFamily
               font.pixelSize: Style.font.display
               anchors.verticalCenter: parent.verticalCenter
@@ -291,7 +292,7 @@ KeyboardPanel {
               Text {
                 textFormat: Text.PlainText
                 text: ""
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 anchors.verticalCenter: parent.verticalCenter
@@ -540,7 +541,7 @@ KeyboardPanel {
             ratio: hw.cpuPercent >= 0 ? hw.cpuPercent / 100 : 0
             baseColor: root.baseColor
             hotColor: root.hotColor
-            accentColor: Color.accent
+            accentColor: Commons.Color.accent
             severity: Model.severity(hw.cpuPercent, root.warnPercent, root.criticalPercent)
             fontFamily: root.fontFamily
           }
@@ -555,7 +556,7 @@ KeyboardPanel {
             ratio: hw.memPercent >= 0 ? hw.memPercent / 100 : 0
             baseColor: root.baseColor
             hotColor: root.hotColor
-            accentColor: Color.accent
+            accentColor: Commons.Color.accent
             severity: Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent)
             fontFamily: root.fontFamily
           }
@@ -573,7 +574,7 @@ KeyboardPanel {
             ratio: tempOnly ? Math.min(1, Math.max(0, (hw.gpuTempC - 30) / Math.max(1, root.criticalTempC - 30))) : (hw.hasGpu ? (hw.gpuPercent >= 0 ? hw.gpuPercent / 100 : (hw.gpuVramPercent >= 0 ? hw.gpuVramPercent / 100 : 0)) : 0)
             baseColor: root.baseColor
             hotColor: root.hotColor
-            accentColor: Color.accent
+            accentColor: Commons.Color.accent
             severity: tempOnly ? Model.severity(hw.gpuTempC, root.warnTempC, root.criticalTempC) : (hw.hasGpu ? Model.severity(hw.gpuPercent >= 0 ? hw.gpuPercent : hw.gpuVramPercent, root.warnPercent, root.criticalPercent) : 0)
             fontFamily: root.fontFamily
           }
@@ -659,7 +660,7 @@ KeyboardPanel {
                 ShapePath {
                   strokeWidth: 0
                   strokeColor: "transparent"
-                  fillColor: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.18)
+                  fillColor: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
 
                   startX: root.sparklineFirst.x
                   startY: root.sparklineFirst.y
@@ -679,7 +680,7 @@ KeyboardPanel {
 
                 ShapePath {
                   strokeWidth: Style.space(2)
-                  strokeColor: Color.accent
+                  strokeColor: Commons.Color.accent
                   fillColor: "transparent"
                   capStyle: ShapePath.RoundCap
                   joinStyle: ShapePath.RoundJoin
@@ -718,7 +719,7 @@ KeyboardPanel {
               Text {
                 textFormat: Text.PlainText
                 text: ""
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
@@ -850,7 +851,7 @@ KeyboardPanel {
               Text {
                 textFormat: Text.PlainText
                 text: ""
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
@@ -978,7 +979,7 @@ KeyboardPanel {
                 id: procTopIcon
                 textFormat: Text.PlainText
                 text: "\uf03a"
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
@@ -1159,7 +1160,7 @@ KeyboardPanel {
               Text {
                 textFormat: Text.PlainText
                 text: "󰾲"
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
@@ -1289,7 +1290,7 @@ KeyboardPanel {
                 Text {
                   textFormat: Text.PlainText
                   text: "󰾲"
-                  color: Color.accent
+                  color: Commons.Color.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                   anchors.verticalCenter: parent.verticalCenter
@@ -1399,7 +1400,7 @@ KeyboardPanel {
     id: chip
     property string label: ""
     property bool selected: false
-    property color activeColor: Color.accent
+    property color activeColor: Commons.Color.accent
     signal picked()
 
     implicitWidth: chipLabel.implicitWidth + Style.space(12)
@@ -1473,8 +1474,8 @@ KeyboardPanel {
     property string period: ""
     property real value: 0
     property real maxVal: 8
-    property color baseColor: Color.foreground
-    property color hotColor: Color.urgent
+    property color baseColor: Commons.Color.foreground
+    property color hotColor: Commons.Color.urgent
     property string fontFamily: Style.font.family
 
     spacing: Style.space(4)

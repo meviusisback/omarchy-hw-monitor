@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -149,8 +150,8 @@ Panel {
 
   // ------------------------------------------------------------------ color
 
-  readonly property color base: bar ? bar.barForeground : Color.foreground
-  readonly property color hot: bar ? bar.urgent : Color.urgent
+  readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
+  readonly property color hot: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 

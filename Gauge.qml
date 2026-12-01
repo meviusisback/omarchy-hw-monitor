@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import qs.Commons
+import qs.Commons as Commons
 
 // A vertical gauge: a rounded body that fills from the bottom in proportion to
 // load. No battery terminal on top — at 7px wide that nub read as an
@@ -14,7 +15,7 @@ Item {
   id: root
 
   property real ratio: 0
-  property color fillColor: Color.foreground
+  property color fillColor: Commons.Color.foreground
   property color trackColor: Qt.rgba(fillColor.r, fillColor.g, fillColor.b, 0.14)
   property color borderColor: Qt.rgba(fillColor.r, fillColor.g, fillColor.b, 0.4)
   // Set while the reading is past its critical threshold. A blurred copy of the
