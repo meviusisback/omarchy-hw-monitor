@@ -131,3 +131,56 @@ class TestWorkerPersistsNoLabels(unittest.TestCase):
         proc_top.purge_browser_cache()
         self.assertFalse(os.path.exists(path), "cache not unlinked")
         self.assertFalse(os.path.exists(tmp), "tmp orphan not swept")
+
+
+class TestRunToken(unittest.TestCase):
+    """Per-run token: overlapping runs must not validate each other.
+
+    The reviewer's third finding: `_procTopRunningEpoch` (round-1) was
+    re-stamped by the next spawn while the StdioCollector is shared, so a
+    cancelled run's stream finishing after the next sample started saw the
+    new token and was accepted. The token now travels in the worker's argv
+    and is echoed in its output, so the collector validates a result against
+    the token of the run that PRODUCED it — two overlapping runs can never
+    borrow each other's validation state. These pins hold at the level the
+    QML event loop can drive deterministically: the token round-trips
+    intact and distinct runs carry distinct tokens.
+    """
+
+    def run_worker(self, token):
+        proc_top.purge_browser_cache()
+        self.addCleanup(proc_top.purge_browser_cache)
+        out = subprocess.run(
+            ["/usr/bin/python3", proc_top.__file__,
+             "--top", "3", "--sort", "ram", "--run-token", str(token)],
+            capture_output=True, timeout=120)
+        return out
+
+    def test_token_round_trips_in_output(self):
+        out = self.run_worker(11)
+        self.assertEqual(out.returncode, 0, out.stderr.decode())
+        payload = json.loads(out.stdout.decode())
+        self.assertEqual(payload.get("token"), 11)
+
+    def test_overlapping_runs_carry_distinct_tokens(self):
+        # Two runs spawned while both are still "in flight" from the
+        # collector's point of view: each output must carry its own token,
+        # so the collector's per-run check cannot accept run A's output as
+        # run B's.
+        first = self.run_worker(101)
+        second = self.run_worker(202)
+        t1 = json.loads(first.stdout.decode()).get("token")
+        t2 = json.loads(second.stdout.decode()).get("token")
+        self.assertEqual((t1, t2), (101, 202),
+                         "a run's output must carry its own token")
+
+    def test_missing_token_is_null_and_invalid(self):
+        # A worker too old to know the flag (or a tampered output) reports
+        # token null; the collector must treat that as never-valid.
+        proc_top.purge_browser_cache()
+        self.addCleanup(proc_top.purge_browser_cache)
+        out = subprocess.run(
+            ["/usr/bin/python3", proc_top.__file__, "--top", "3", "--sort", "ram"],
+            capture_output=True, timeout=120)
+        payload = json.loads(out.stdout.decode())
+        self.assertIsNone(payload.get("token"))

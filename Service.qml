@@ -106,14 +106,17 @@ Item {
   // Generazione del campione top-processi. Ogni richiesta parte con un token
   // nuovo: chiudere il pannello, riattivare Group o invalidare un'impostazione
   // incrementa l'epoch, così il risultato di un worker ancora in volo arriva
-  // "vecchio" e viene scartato — non tocca il model, non entra nella cache e
-  // non contribuisce domini recuperati. Il token parte da 1: 0 significa
+  // "vecchio" e viene scartato — non tocca il model, e poiché il worker non
+  // persiste etichette, un campione scartato non lascia nulla su disco né
+  // contribuisce domini recuperati. Il token parte da 1: 0 significa
   // "nessun campione in volo o valido".
   property int procTopEpoch: 0
-  // Epoch del run attualmente in volo. Il collector confronta questo con
-  // procTopEpoch al momento dell'output: se divergono, il run è stato
-  // invalidato mentre girava e il suo output va buttato.
-  property int _procTopRunningEpoch: 0
+  // Token del run attualmente in volo. L'output del worker lo riporta: il
+  // collector accetta solo un risultato il cui token coincide con l'epoch
+  // corrente — la validazione è per-RUN, non per-collector, così un risultato
+  // del run A cancellato che arriva dopo lo spawn di B porta il token di A,
+  // che ormai non coincide, e viene scartato anche se il collector è lo stesso.
+  property int _procTopRunningToken: 0
   readonly property int topProcCount: intSetting("topProcCount", 6, 3, 12)
   readonly property string topProcSort: {
     var want = String(setting("topProcSort", "ram")).trim().toLowerCase()
@@ -369,11 +372,15 @@ Item {
     _lastProcTopTry = now
     var cmd = ["/usr/bin/python3", procTopPath, "--top", String(topProcCount), "--sort", topProcSort]
     if (topProcGroup) cmd.push("--group")
+    // Token di QUESTO run, viaggiando nell'argv e tornando nell'output: il
+    // collector valida il risultato contro il token del suo stesso run, non
+    // contro l'epoch corrente del servizio. Due run sovrapposti condividono
+    // lo stesso StdioCollector: se il collector leggesse lo stato corrente, un
+    // risultato del run A cancellato che arriva dopo lo spawn del run B
+    // vedrebbe il token di B e verrebbe accettato come B.
+    _procTopRunningToken = procTopEpoch
+    cmd.push("--run-token", String(_procTopRunningToken))
     procTopProcess.command = cmd
-    // Il run parte marchiato con la generazione corrente: ogni invalidazione
-    // successiva (chiusura pannello, Group riattivato, cambio sort) bumpa
-    // l'epoch e rende vecchio questo output prima che arrivi.
-    _procTopRunningEpoch = procTopEpoch
     _procTopBase = String(procTopOut.text).length
     _procTopErrBase = String(procTopErr.text).length
     procTopProcess.running = true
@@ -623,23 +630,24 @@ Item {
       waitForEnd: false
       onStreamFinished: {
         if (root._destroyed) return
-        // Scarto del risultato tardivo: se l'epoch è avanzata da quando questo
-        // run è partito (pannello chiuso, Group riattivato, sort cambiato, o
-        // showTopProcs spento), il campione è vecchio. Non aggiorna il model,
-        // non marca successo e non entra in cache: la lettura della memoria
-        // dei renderer che lo ha prodotto non è più autorizzata.
-        if (root._procTopRunningEpoch !== root.procTopEpoch) return
-        // parseProcTop degrades fail-soft on every shape it documents, but an
-        // exotic value type can still throw: catch it so the section flags a
-        // failure instead of freezing silently. The watchdog is stopped in
-        // onExited, not here — a helper that closes stdout and then hangs
-        // must still be killed.
+        // Scarto del risultato tardivo, per RUN: l'output porta il token del
+        // run che lo ha prodotto (passato nell'argv, riportato nel JSON). Il
+        // collector è condiviso tra run sovrapposti, quindi confrontare lo
+        // stato corrente del servizio non basterebbe — un risultato di A che
+        // arriva dopo lo spawn di B vedrebbe lo stato di B e verrebbe
+        // accettato. Con il token nell'output, un risultato è valido solo se
+        // il suo token coincide con l'epoch corrente: pannello chiuso, Group
+        // riattivato, sort cambiato, sezione nascosta, o run soppiantato da
+        // uno spawn più recente — in tutti i casi il token del run non
+        // coincide più e l'output è buttato. E poiché il worker non persiste
+        // etichette, un campione scartato non lascia nulla su disco.
         var res = null
         try { res = Model.parseProcTop(text, 12) } catch (e) { res = null }
         if (!res) {
           root.procTopFailed = true
           return
         }
+        if (res.token === null || res.token !== root.procTopEpoch) return
         var list = res.rows
         if (list.length > 0 || String(text).indexOf('"procs"') !== -1) {
           root.topProcs = list
@@ -661,16 +669,10 @@ Item {
       if (root._destroyed) return
       procTopWatchdog.stop()
       procTopKillTimer.stop()
-      // Run annullato o terminato: la generazione non è più "in volo". Un
-      // risultato che arriva da qui in poi con l'epoch del run vecchio è
-      // già filtrato dal collector; azzerare il running-epoch evita che un
-      // successivo avvio erediti per errore il marchio di un run precedente
-      // se refreshProcTop venisse chiamato senza passare dal bump.
-      if (root._procTopRunningEpoch === root.procTopEpoch) {
-        // Uscita normale: il collector ha già consumato (o consumerà) l'output.
-        return
-      }
-      root._procTopRunningEpoch = 0
+      // Il token di validazione vive nell'output del worker (per-run), quindi
+      // qui non c'è niente da azzerare: un output tardivo porta il token del
+      // SUO run, che non coincide più con l'epoch corrente se il run è stato
+      // revocato o soppiantato, e il collector lo scarta da solo.
     }
   }
 

@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -242,14 +243,30 @@ class TestLateSampleDiscarded(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _scenario(self, action, extra="", group_start="false"):
-        """Fresh runtime dir per scenario; returns (log, cache_path)."""
+    def _scenario(self, action, extra="", group_start="false", seed_domain=True):
+        """Fresh runtime dir per scenario; returns (log, cache_path).
+
+        The runtime dir is seeded with a RESOLVED domain entry before the
+        harness starts. Without a seed the cache assertions are vacuous on a
+        machine without a Chromium-family browser: the enrichment never
+        resolves, the file only ever holds `_snap`, and `cache_domains() == {}`
+        passes for the wrong reason. The seeded entry stands in for what a
+        real run on a real machine had already recovered; the assertions then
+        check that nothing revives or preserves it.
+        """
         rundir = tempfile.mkdtemp(prefix="runtime-", dir=self._tmp.name)
         cache_path = os.path.join(rundir, "hw_monitor_browser_cache.json")
         shutil.copy(os.path.join(self.sandbox, "HwService.qml"),
                     os.path.join(rundir, "HwService.qml"))
         for name in BUNDLE:
             shutil.copy(os.path.join(self.sandbox, name), os.path.join(rundir, name))
+        if seed_domain:
+            with open(cache_path, "w") as fh:
+                json.dump({
+                    "_v": 2,
+                    "6244:6249": {"label": "vivaldi-bin [seeded.example]",
+                                  "ts": time.time(), "resolved": True},
+                }, fh)
         log = run_harness(os.path.join(rundir, "HwService.qml"), cache_path,
                           action, extra, group_start)
         return log, cache_path
@@ -262,7 +279,7 @@ class TestLateSampleDiscarded(unittest.TestCase):
                          "a sample closed out mid-flight still updated the model")
         domains = cache_domains(cache_path)
         self.assertEqual(domains, {},
-                         "a sample closed out mid-flight still wrote the browser cache")
+                         "a sample closed out mid-flight kept a domain in the cache (seeded entry survived or a new one was written)")
 
     def test_group_on_mid_sample_discards_late_result(self):
         """(b) Turning Group back on mid-sample: the in-flight ungrouped run
@@ -277,7 +294,7 @@ class TestLateSampleDiscarded(unittest.TestCase):
                          "a revoked ungrouped sample leaked [label] rows after Group-on")
         domains = cache_domains(cache_path)
         self.assertEqual(domains, {},
-                         "a sample revoked by Group-on still wrote the browser cache")
+                         "a sample revoked by Group-on kept a domain in the cache (seeded entry survived or a new one was written)")
 
     def test_cancel_after_output_produced_writes_nothing(self):
         """(e) Revocation after the worker produced its output and the
@@ -293,8 +310,8 @@ class TestLateSampleDiscarded(unittest.TestCase):
         self.assertNotIn("LATE_RESULT_APPLIED_WHILE_CLOSED", log)
         domains = cache_domains(cache_path)
         self.assertEqual(domains, {},
-                         "the accepted run persisted recovered domains (or the "
-                         "revocation failed to purge them): %r" % domains)
+                         "the accepted run persisted recovered domains, or the "
+                         "revocation failed to purge the seeded one: %r" % domains)
 
     def test_revocation_clears_model_and_purges_cache(self):
         """(f) Revocation with rows already on screen: the model is cleared and

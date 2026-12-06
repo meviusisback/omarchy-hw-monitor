@@ -442,7 +442,11 @@ var PROC_NAME_MAX = 48
 var PROC_GROUPEDS = ["none", "scope", "comm"]
 
 function parseProcTop(raw, maxN) {
-  var out = { rows: [], groupedBy: "none" }
+  // `token` (opzionale, intero) attraversa intatto: il collector lo usa per
+  // validare il risultato contro il token del SUO run — due run sovrapposti
+  // condividono lo stesso collector, quindi il confronto con lo stato corrente
+  // del servizio accetterebbe l'output del run cancellato.
+  var out = { rows: [], groupedBy: "none", token: null }
   var limit = maxN === undefined ? PROC_TOP_MAX : Math.max(1, Math.min(PROC_TOP_MAX, toNumber(maxN, PROC_TOP_MAX)))
   var text = String(raw || "").trim()
   if (text === "" || text.length > 16384) return out
@@ -453,6 +457,9 @@ function parseProcTop(raw, maxN) {
     return out
   }
   if (!parsed || !(parsed.procs instanceof Array)) return out
+  if (typeof parsed.token === "number" && isFinite(parsed.token)) {
+    out.token = Math.floor(parsed.token)
+  }
   var rawGroupedBy = parsed.groupedBy
   var groupedBy = (typeof rawGroupedBy === "string" || typeof rawGroupedBy === "number")
     ? String(rawGroupedBy) : "none"

@@ -879,6 +879,7 @@ def main(argv):
     top_n = TOP_DEFAULT
     sort = "ram"
     group = False
+    run_token = None
     i = 1
     while i < len(argv):
         if argv[i] == "--top" and i + 1 < len(argv):
@@ -890,6 +891,18 @@ def main(argv):
         elif argv[i] == "--sort" and i + 1 < len(argv):
             cand = argv[i + 1].strip().lower()
             sort = cand if cand in SORTS else "ram"
+            i += 2
+        elif argv[i] == "--run-token" and i + 1 < len(argv):
+            # Token di generazione generato dal padre (intero interno, non
+            # input dell'utente): l'output lo riporta, così il collector
+            # valida il risultato contro il token del SUO run e non contro
+            # quello dell'ultimo spawn — due run sovrapposti condividono il
+            # collector, e un risultato cancellato che arriva dopo lo spawn
+            # del run successivo vedrebbe il token nuovo e verrebbe accettato.
+            try:
+                run_token = int(argv[i + 1])
+            except ValueError:
+                run_token = None
             i += 2
         elif argv[i] == "--group":
             group = True
@@ -977,7 +990,8 @@ def main(argv):
                 r["name"] = enrich_browser_label(r["pid"], r["name"],
                                                  cache=cache, now=now,
                                                  deadline=deadline)
-    out_str = json.dumps({"groupedBy": grouped_by,
+    out_str = json.dumps({"token": run_token,
+                          "groupedBy": grouped_by,
                           "procs": top_rows},
                          ensure_ascii=True) + "\n"
     # Prima l'output, poi lo stato. Lo stato è solo `_snap`: le etichette

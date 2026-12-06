@@ -65,10 +65,18 @@ GUARDS = [
     (
         "guard-3-stale-discard",
         "Service.qml",
-        r"\n        if \(root\._procTopRunningEpoch !== root\.procTopEpoch\) return",
+        r"\n        if \(res\.token === null \|\| res\.token !== root\.procTopEpoch\) return",
         "test_group_off_mid_sample_discards_late_grouped_result",
-        "discard a late result whose epoch no longer matches (the bump-only "
-        "path: no kill happens, so the discard is the only defense)",
+        "discard a late result whose run token no longer matches (the "
+        "bump-only path: no kill happens, so the discard is the only defense)",
+    ),
+    (
+        "guard-6-per-run-token",
+        "proc_top.py",
+        r'"token": run_token,\n                          ',   # keep valid Python
+        "test_token_round_trips_in_output",
+        "the run token travels in the worker's output (a cancelled run's "
+        "late stream validates against its own token, not the newest spawn's)",
     ),
     (
         "guard-4-label-persistence-purge",
@@ -122,6 +130,9 @@ TEST_MODULES = {
     "test_grouped_run_leaves_no_label_entries": "proc_top_test.TestWorkerPersistsNoLabels",
     "test_legacy_cache_with_labels_is_sanitized_on_load": "proc_top_test.TestWorkerPersistsNoLabels",
     "test_purge_unlinks_cache_and_tmp_orphans": "proc_top_test.TestWorkerPersistsNoLabels",
+    "test_token_round_trips_in_output": "proc_top_test.TestRunToken",
+    "test_overlapping_runs_carry_distinct_tokens": "proc_top_test.TestRunToken",
+    "test_missing_token_is_null_and_invalid": "proc_top_test.TestRunToken",
 }
 
 
@@ -192,6 +203,9 @@ def main():
         "test_grouped_run_leaves_no_label_entries",
         "test_legacy_cache_with_labels_is_sanitized_on_load",
         "test_purge_unlinks_cache_and_tmp_orphans",
+        "test_token_round_trips_in_output",
+        "test_overlapping_runs_carry_distinct_tokens",
+        "test_missing_token_is_null_and_invalid",
     ]
     for test_name in baseline:
         failed, detail = run_single_test(ROOT, test_name)
