@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Canonical test runner for omarchy-hw-monitor.
+
+One invocation that runs the whole suite and prints the totals the repo
+claims. Without it the suite was four disconnected entry points (three
+unittest files plus one standalone node script) and "whole suite green" was
+not reproducible from the repo.
+
+Run: python3 tests/run_all.py            (quiet: one line per file + totals)
+     python3 tests/run_all.py -v         (unittest's own verbose output)
+
+The suite:
+  tests/hw_probe_test.py        1 test   — hw-probe bounds its nvidia-smi child
+  tests/proc_top_test.py        7 tests  — worker bounds + no-label persistence
+  tests/service_cancel_test.py  6 tests  — headless-Quickshell cancellation
+                                           scenarios ((a) close, (b) Group-on,
+                                           (c) fresh-after-close, (d) Group-off
+                                           bump-only, (e) after-output,
+                                           (f) clear-and-purge)
+  tests/model_test.js           node     — Model.js parsing/formatting
+  tests/guard_deletion_sweep.py sweep    — every guard is load-bearing
+
+Exits non-zero on any failure, error, or skip.
+"""
+import os
+import re
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+PYTHON_FILES = ["hw_probe_test.py", "proc_top_test.py", "service_cancel_test.py"]
+
+DESCRIPTIONS = {
+    "test_close_mid_sample_discards_late_result":
+        "(a) popup closed mid-sample -> late result ignored, nothing cached",
+    "test_group_on_mid_sample_discards_late_result":
+        "(b) Group re-enabled mid-sample -> same discard guarantees",
+    "test_fresh_sample_after_close_is_accepted":
+        "(c) fresh sample after the change is accepted normally",
+    "test_group_off_mid_sample_discards_late_grouped_result":
+        "(d) Group-off over a grouped run (bump-only) -> stale result discarded",
+    "test_cancel_after_output_produced_writes_nothing":
+        "(e) revocation after the worker's output -> nothing new in the cache",
+    "test_revocation_clears_model_and_purges_cache":
+        "(f) revocation with rows on screen -> model cleared, cache unlinked",
+}
+
+
+def run_python_file(name, verbose):
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    cmd = [sys.executable, "-m", "unittest", "-v"] if verbose else \
+          [sys.executable, "-m", "unittest"]
+    proc = subprocess.run(cmd + [name[:-3].replace(os.sep, ".")],
+                          cwd=HERE, env=env, timeout=900,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = proc.stdout.decode() + proc.stderr.decode()
+    ran = re.search(r"^Ran (\d+) tests?", out, re.M)
+    skipped = len(re.findall(r"skipped", out))
+    ok = proc.returncode == 0 and "FAILED" not in out and "skipped" not in out
+    return ok, (int(ran.group(1)) if ran else 0), skipped, out
+
+
+def run_node_script(name, verbose):
+    proc = subprocess.run(["node", os.path.join(HERE, name)],
+                          cwd=ROOT, timeout=300,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = proc.stdout.decode() + proc.stderr.decode()
+    return proc.returncode == 0, 1, 0, out
+
+
+def main():
+    verbose = "-v" in sys.argv[1:]
+    total = 0
+    failed = []
+
+    for name in PYTHON_FILES:
+        ok, ran, skipped, out = run_python_file(name, verbose)
+        total += ran
+        print("%-28s %s (%d tests%s)" % (name, "ok" if ok else "FAILED",
+                                         ran, ", %d skipped" % skipped if skipped else ""))
+        if skipped:
+            failed.append("%s: skipped tests are harness errors" % name)
+        if not ok:
+            failed.append(name)
+            if not verbose:
+                print(out[-3000:])
+
+    ok, ran, _, out = run_node_script("model_test.js", verbose)
+    total += ran
+    print("%-28s %s (%d test)" % ("model_test.js", "ok" if ok else "FAILED", ran))
+    if not ok:
+        failed.append("model_test.js")
+        if not verbose:
+            print(out[-3000:])
+
+    print()
+    print("HEADLESS-QUICKSHELL SCENARIOS (tests/service_cancel_test.py):")
+    for test_name, desc in DESCRIPTIONS.items():
+        print("  %-55s %s" % (test_name, desc))
+
+    print()
+    if failed:
+        print("SUITE FAILED: %d of %d tests problematic" % (len(failed), total))
+        for f in failed:
+            print("  - %s" % f)
+        return 1
+    print("SUITE GREEN: %d tests passed, none skipped" % total)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

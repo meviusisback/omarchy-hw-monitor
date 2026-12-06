@@ -17,9 +17,15 @@ disambiguati: ruolo dal cmdline ([main], [gpu], [ext], [zygote]...) oppure
 dominio del tab letto dai segmenti anonimi di /proc/<pid>/mem (sola lettura,
 budget di byte/tempo). L'host è quello più frequente in memoria: un CDN molto
 usato può oscurare l'origin, quindi il dominio è un indizio, non una verità.
-Stato su disco: /run/user/<uid>/hw_monitor_browser_cache.json (0600, tmpfs,
-TTL 45 s / 10 s). Serve a non ripetere la scansione a ogni poll: se manca una
-runtime dir dell'utente il caching si disattiva, senza scrivere altrove.
+Stato su disco: /run/user/<uid>/hw_monitor_browser_cache.json (0600, tmpfs).
+Contiene solo il baseline CPU (`_snap`): le etichette dei tab — che per un
+browser sono domini letti nella memoria del renderer — restano nella memoria
+del worker e muoiono con il processo, mai su disco. Un file legacy scritto da
+una versione precedente perde le etichette al primo caricamento. Serve a non
+ripetere la scansione a ogni poll: se manca una runtime dir dell'utente il
+caching si disattiva, senza scrivere altrove.
+Modalità: `--purge-cache` cancella cache e temp file orfani (revoca lato
+pannello).
 Errori: {} su stdout, una riga su stderr, exit 0 (refuse-softly).
 Solo stdlib, nessuna rete.
 """
@@ -326,8 +332,6 @@ def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
 
 
 BROWSER_COMMS = ("brave", "chrome", "chromium", "msedge", "vivaldi")
-BROWSER_CACHE_TTL_RESOLVED = 45.0
-BROWSER_CACHE_TTL_EMPTY = 10.0
 CACHE_NAME = "hw_monitor_browser_cache.json"
 CACHE_VERSION = 2
 CACHE_MAX_BYTES = 256 * 1024
@@ -474,7 +478,34 @@ def _as_float(value, default=-1e9):
     return number if math.isfinite(number) else default
 
 
-CACHE_KEY_RE = re.compile(r"^[1-9][0-9]*:[1-9][0-9]*$")
+def purge_browser_cache():
+    """Cancella lo stato su disco: cache, e i temp file di un run ucciso.
+
+    Chiamato dal pannello a ogni revoca (pannello chiuso, Group riattivato,
+    sort cambiato, sezione nascosta): il Quickshell non ha un'unlink, quindi
+    la revoca arriva qui come figlio con argv allowlistato — un literal
+    fisso, nessun input dell'utente. Cancella anche i .hw_monitor_cache.*.tmp
+    rimasti da un worker ucciso a metà scrittura: contenrebbero comunque solo
+    `_v`/`_snap`, ma un file orfano in runtime dir è rifiuto, non stato.
+    """
+    path = _browser_cache_path()
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    base = _runtime_dir()
+    if base:
+        try:
+            for cand in os.listdir(base):
+                if cand.startswith(".hw_monitor_cache.") and cand.endswith(".tmp"):
+                    try:
+                        os.unlink(os.path.join(base, cand))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return path
 
 
 def _clean_cache(data):
@@ -501,20 +532,10 @@ def _clean_cache(data):
             "cpus": pids(snap["cpus"]),
             "prev_cpus": pids(prev_cpus) if isinstance(prev_cpus, dict) else {},
         }
-    for key, entry in data.items():
-        if not isinstance(key, str) or not CACHE_KEY_RE.match(key):
-            continue
-        if not isinstance(entry, dict):
-            continue
-        label = entry.get("label")
-        if not isinstance(label, str):
-            continue
-        label = sanitize_name(label)
-        if not label.strip("?· "):
-            continue
-        clean[key] = {"label": label,
-                      "ts": _as_float(entry.get("ts")),
-                      "resolved": entry.get("resolved") is True}
+    # Le voci pid:starttime (etichette, per un tab domini recuperati) NON
+    # tornano nemmeno da un file legacy: un file scritto da 1.7.2 con dentro
+    # dei domini viene sanificato qui al primo caricamento — le etichette
+    # non rientrano in memoria da disco, a prescindere da chi l'ha scritto.
     return clean
 
 
@@ -544,34 +565,25 @@ def _load_browser_cache():
         return {}
 
 
-def _save_browser_cache(cache, live_pids=None, now=None):
-    if now is None:
-        now = time.time()
+def _save_browser_cache(cache):
+    """Scrive SOLO le parti non private della cache.
+
+    Le voci `pid:starttime` portano l'etichetta — che per un tab è un dominio
+    letto nella memoria del renderer. Persistere quell'etichetta prima che il
+    padre accetti il campione la lascia su disco anche quando il collector
+    scarta l'output (pannello chiuso, Group riattivato): la lettura revocata
+    sopravviverebbe fino a 45 s nel file 0600. Da questa versione le etichette
+    NON si persistono affatto: restano nella memoria del worker per il solo
+    run corrente (dedup tra righe) e muoiono con il processo. Il file porta
+    solo `_v` e `_snap` — il baseline CPU che rende il poll economico.
+    """
     path = _browser_cache_path()
     if not path:
         return
     pruned = {"_v": CACHE_VERSION}
-    for k, v in cache.items():
-        if k == "_v":
-            continue
-        if k.startswith("_"):
-            pruned[k] = v
-            continue
-        if not isinstance(v, dict):
-            continue
-        pid = _as_int(k.split(":", 1)[0])
-        if pid <= 0:
-            continue
-        if live_pids is not None:
-            if pid not in live_pids:
-                continue
-        elif not os.path.exists("/proc/%d" % pid):
-            continue
-        ttl = (BROWSER_CACHE_TTL_RESOLVED
-               if v.get("resolved")
-               else BROWSER_CACHE_TTL_EMPTY)
-        if now - _as_float(v.get("ts")) < ttl:
-            pruned[k] = v
+    snap = cache.get("_snap")
+    if isinstance(snap, dict):
+        pruned["_snap"] = snap
     # mkstemp: O_EXCL + 0600 + nome non prevedibile, e nessun symlink seguito.
     tmp_path = ""
     tmp_fd = None
@@ -765,27 +777,31 @@ def _is_browser(comm):
 
 
 def enrich_browser_label(pid, comm, cache=None, now=None, deadline=None):
+    """Etichetta per un processo browser: ruolo o dominio del tab.
+
+    Il dominio vive SOLO in memoria per la durata di questo run: entra nel
+    dict `cache` del chiamante (dedup tra righe dello stesso campione) e
+    muoiono con il processo — `_save_browser_cache` non persiste più voci
+    `pid:starttime`, quindi nessun dominio raggiunge il disco nemmeno quando
+    il padre scarta il campione dopo che l'output è stato prodotto.
+    """
     if not _is_browser(comm):
         return comm
     if now is None:
         now = time.time()
-    own_cache = cache is None
-    if own_cache:
-        cache = _load_browser_cache()
+    if cache is None:
+        cache = {}
 
     starttime = _pid_starttime(pid)
     cache_key = "%d:%d" % (pid, starttime) if starttime else ""
     if cache_key and cache_key in cache:
         entry = cache[cache_key]
         if isinstance(entry, dict):
-            ttl = (BROWSER_CACHE_TTL_RESOLVED
-                   if entry.get("resolved")
-                   else BROWSER_CACHE_TTL_EMPTY)
-            if now - _as_float(entry.get("ts")) < ttl:
-                # Sanificata anche in lettura: il file non è input fidato.
-                label = entry.get("label")
-                if isinstance(label, str) and label:
-                    return sanitize_name(label)
+            # Dedup entro il run: la stessa riga è già stata arricchita qui
+            # sopra (build_rows non richiama mai, ma il chiamante può).
+            label = entry.get("label")
+            if isinstance(label, str) and label:
+                return sanitize_name(label)
 
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as fh:
@@ -795,7 +811,6 @@ def enrich_browser_label(pid, comm, cache=None, now=None, deadline=None):
         return comm
 
     label = None
-    resolved = True
 
     app_match = APP_AUTH_RE.search(cmdline)
     if app_match:
@@ -841,23 +856,26 @@ def enrich_browser_label(pid, comm, cache=None, now=None, deadline=None):
             label = _fit_label(comm, ctype)
 
     if label is None:
-        counts, complete = _scan_hosts(pid, deadline)
+        counts, _complete = _scan_hosts(pid, deadline)
         if not counts:
-            label, resolved = _fit_label(comm, "tab"), False
+            label = _fit_label(comm, "tab")
         else:
             top_host = max(counts, key=lambda h: counts[h])
             label = _fit_label(comm, top_host)
-            # Campione troncato: etichetta usata, ma con TTL corto.
-            resolved = complete
 
     if cache_key:
-        cache[cache_key] = {"label": label, "ts": now, "resolved": resolved}
-        if own_cache:
-            _save_browser_cache(cache, now=now)
+        # Solo memoria: la entry serve al dedup entro il run, non al disco.
+        cache[cache_key] = {"label": label, "ts": now}
     return label
 
 
 def main(argv):
+    # --purge-cache: revoca lato worker. Un link a runtime dir, poi {}. Nessun
+    # altro argomento ha effetto in questa modalità.
+    if "--purge-cache" in argv:
+        purge_browser_cache()
+        sys.stdout.write("{}\n")
+        return
     top_n = TOP_DEFAULT
     sort = "ram"
     group = False
@@ -962,9 +980,10 @@ def main(argv):
     out_str = json.dumps({"groupedBy": grouped_by,
                           "procs": top_rows},
                          ensure_ascii=True) + "\n"
-    # Prima l'output, poi lo stato: un guaio nella cache non deve azzerare il panel.
+    # Prima l'output, poi lo stato. Lo stato è solo `_snap`: le etichette
+    # (domini per i tab) muoiono con il processo, nemmeno qui su disco.
     sys.stdout.write(out_str)
-    _save_browser_cache(cache, live_pids=set(snap_b.keys()), now=now)
+    _save_browser_cache(cache)
 
 
 if __name__ == "__main__":

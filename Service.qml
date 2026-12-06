@@ -363,6 +363,7 @@ Item {
   // la stringa grezza del setting non tocca mai argv. Niente PATH, niente shell.
   function refreshProcTop() {
     if (_destroyed || !active || !procPanelOpen || !showTopProcs || procTopProcess.running) return
+    if (cachePurgeProcess.running) return
     var now = Date.now()
     if (_lastProcTopTry > 0 && now - _lastProcTopTry < 3000) return
     _lastProcTopTry = now
@@ -410,17 +411,23 @@ Item {
     if (topProcGroup) {
       _cancelProcTopSample()
     } else {
+      // Bump-only: nessuna lettura da revocare, ma il campione in volo è
+      // lo stesso invalidato, e lo stato recuperato va pulito come per le
+      // altre revoche.
       procTopEpoch++
+      _clearRecoveredProcState()
     }
     refreshProcTop()
   }
 
-  // Annulla il campione top-processi in volo: kill del worker, stop dei timer
-  // di guardia e bump dell'epoch così un output che fosse già in coda viene
-  // scartato dal collector invece di essere applicato. Chiamato quando lo
-  // stato che autorizza la lettura cambia (pannello chiuso, Group riattivato,
-  // sort cambiato): il worker in volo è partito per una richiesta che non
-  // è più valida.
+  // Annulla il campione top-processi: kill del worker, stop dei timer
+  // di guardia, bump dell'epoch così un output che fosse già in coda viene
+  // scartato dal collector, e CANCELLAZIONE di ciò che un campione
+  // precedente ha già recuperato. Chiamato quando lo stato che autorizza la
+  // lettura cambia (pannello chiuso, Group riattivato, sort cambiato,
+  // sezione nascosta): il worker in volo è partito per una richiesta che non
+  // è più valida, e i domini già recuperati non devono sopravvivere alla
+  // revoca né sullo schermo né su disco.
   function _cancelProcTopSample() {
     if (_destroyed) return
     procTopEpoch++
@@ -430,6 +437,33 @@ Item {
       procTopKillTimer.restart()
       procTopByteGuard.stop()
     }
+    _clearRecoveredProcState()
+  }
+
+  // Pulisce ciò che i campioni precedenti hanno già recuperato: le righe del
+  // model (con le loro etichette [domain]) e il file cache su disco. Non è
+  // "salta la prossima scrittura": è unlink di ciò che c'è, e azzeramento di
+  // ciò che è sullo schermo, così nessun dominio recuperato sopravvive alla
+  // revoca. Un nuovo campione autorizzato ripopola il model da una lettura
+  // fresca — le etichette non tornano dal disco perché non si persistono più.
+  function _clearRecoveredProcState() {
+    if (_destroyed) return
+    topProcs = []
+    procGroupedBy = "none"
+    procTopTime = ""
+    procTopFailed = false
+    _purgeBrowserCache()
+  }
+
+  // Unlink della cache browser: Quickshell non ha un'unlink, quindi la
+  // revoca passa dal worker con `--purge-cache` (argv allowlistato, literal
+  // fisso, mai una shell). Il purge è asincrone e breve (~20 ms): mentre
+  // gira, refreshProcTop non parte, così un campione appena autorizzato non
+  // riscrive la cache prima che il purge la cancelli.
+  function _purgeBrowserCache() {
+    if (_destroyed || cachePurgeProcess.running) return
+    cachePurgeProcess.command = ["/usr/bin/python3", procTopPath, "--purge-cache"]
+    cachePurgeProcess.running = true
   }
 
   // Il pannello si chiude: niente più autorizzazione a campionare. Bump
@@ -640,6 +674,17 @@ Item {
     }
   }
 
+  // Revoca lato disco: `proc_top.py --purge-cache` cancella la cache (e i
+  // temp orfani di un run ucciso). Il collector non serve: l'output è un
+  // literal "{}"; gli errori finiscono in stderr e la revoca non ha un
+  // percorso di fallimento che serva propagare — un purge mancato lascia sul
+  // disco solo `_v`/`_snap`, mai etichette, da quando non si persistono più.
+  Process {
+    id: cachePurgeProcess
+    stdout: StdioCollector { id: cachePurgeOut; waitForEnd: false }
+    stderr: StdioCollector { id: cachePurgeErr; waitForEnd: false }
+  }
+
   // Watchdog kill-before-next-tick: 0.4 s di lettura interna << 2 s << 3 s di
   // throttle. The first trigger sends SIGTERM via running=false; the kill
   // timer escalates to SIGKILL for a helper that ignores it. Both stay armed
@@ -813,6 +858,7 @@ Item {
     if (procTopProcess.running) procTopProcess.running = false
     if (nvidiaProcess.running) nvidiaProcess.running = false
     if (probeProcess.running) probeProcess.running = false
+    if (cachePurgeProcess.running) cachePurgeProcess.running = false
   }
 
   // -------------------------------------------------------------- lifetime

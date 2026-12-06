@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Hardware Monitor",
-    "description": "GPU, CPU, temperature, and RAM load as sleek icon readouts, vertical gauges, or spelled out words. Left click opens the system telemetry panel with top processes by RAM, and — with the Group toggle off — per-tab hints for Chromium-family browsers (it reads their process memory where the kernel allows it, and caches those labels plus the last CPU snapshot in a 0600 file in your runtime dir, which on a default setup is tmpfs and is cleared at logout).",
+    "description": "GPU, CPU, temperature, and RAM load as sleek icon readouts, vertical gauges, or spelled out words. Left click opens the system telemetry panel with top processes by RAM, and — with the Group toggle off — per-tab hints for Chromium-family browsers (it reads their process memory where the kernel allows it; labels live in memory for one sample and are never written to disk — only a CPU snapshot is cached, in a 0600 file in your runtime dir that revoking the sampling deletes).",
     "category": "System",
     "allowMultiple": true,
     "defaultSection": "right",

@@ -247,13 +247,17 @@ telemetry) and `proc_top.py` up to every 3 s, but only while the system panel
 is open **and** the top-processes section is visible (`showTopProcs: true`).
 Hiding the section also cancels an in-flight sample, so it cannot write the
 browser cache after the fact. The same cancellation covers the other ways a
-sampling authorization is revoked while a helper is mid-run: closing the panel
-and turning the Group toggle back on both bump the sample's generation token,
-so the worker is killed and a result that still slips through is discarded —
-it never reaches the panel model, and the domain it recovered is never
-written to the cache. During discovery, `hw-probe` bounds its own
-`nvidia-smi` child with a 5 s kill-after-1 s `timeout` (under the widget's 8 s
-watchdog), so a hung discovery subprocess cannot outlive the probe.
+sampling authorization is revoked while a helper is mid-run: closing the
+panel and turning the Group toggle back on both bump the sample's generation
+token, so the worker is killed and a result that still slips through is
+discarded — it never reaches the panel model, and the domain it recovered is
+never persisted (the worker keeps labels in memory for one sample and writes
+none of them to disk). Revocation also clears what earlier samples already
+recovered: the panel rows go empty and the cache file is deleted, so no
+recovered domain survives on screen or on disk. During discovery, `hw-probe`
+bounds its own `nvidia-smi` child with a 5 s kill-after-1 s `timeout` (under
+the widget's 8 s watchdog), so a hung discovery subprocess cannot outlive the
+probe.
 
 | | Source | Shown |
 |---|---|---|
@@ -322,15 +326,19 @@ widget renders a dash rather than a zero that looks like real data.
 `/run/user/<uid>/hw_monitor_browser_cache.json` (0600; **on a default setup
 that is tmpfs**, cleared on logout — the widget uses whatever
 `$XDG_RUNTIME_DIR` points at and does not check the filesystem type, so a
-runtime dir you have moved to disk keeps the file). It holds, for each browser
-row, the label — **which for a tab is a domain you have open** — plus the
-previous CPU snapshot, so a poll costs 20–40 ms instead of re-scanning `/proc`
-twice. An entry is reused for 45 s, or 10 s for a sample that could not be
-resolved in full; note that is the entry's validity, not the file's lifetime:
-the file is only rewritten while the panel is open, so the last set of domains
-stays there until logout or until you delete it. Without a writable runtime
-directory the cache is skipped rather than written elsewhere. Deleting the file
-at any time is safe — the next poll rebuilds it.
+runtime dir you have moved to disk keeps the file). It holds only the
+previous CPU snapshot and a version marker — **never the labels**. Tab
+labels are a domain read out of a renderer's memory; they live in the
+worker's memory for the length of one sample and die with the process, so
+nothing a revoked sample recovered can outlive it on disk. A cache file
+written by an older version has its label entries dropped the first time it
+is loaded. The snapshot is what makes a poll cost 20–40 ms instead of
+re-scanning `/proc` twice. Revoking the sampling — closing the panel,
+turning Group back on, switching the sort, hiding the section — also
+deletes the file outright (along with any temp file a killed worker left
+behind); the next authorized sample rebuilds it. Without a writable runtime
+directory the cache is skipped rather than written elsewhere. Deleting the
+file at any time is safe — the next poll rebuilds it.
 
 ## Removal
 

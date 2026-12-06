@@ -1,25 +1,36 @@
 #!/usr/bin/env python3
 """Panel close / Group toggle must cancel an ungrouped sample in flight.
 
-HANCORE verification #16525 (Medium): with the system panel open and Group off,
-a proc_top.py sample that started before the popup closed (or before Group was
-turned back on) still scanned Chromium renderer memory, its result still
-updated the top-processes model after close, and its recovered domain was
-written into /run/user/<uid>/hw_monitor_browser_cache.json — a read the user
-had just revoked.
+HANCORE verification #16525 (Medium) and its second-pass security check.
 
-The fix stamps every sample with a generation token (procTopEpoch). Closing
-the panel, turning Group back on, or changing the sort bumps the epoch and
-kills the worker; a result whose epoch no longer matches is discarded before
-it can touch the model or the cache. A change that only invalidates the
-request shape (Group turned off over a grouped run — no renderer read to
-revoke) bumps the epoch without killing; the stale-result check alone must
-still discard the late output.
+What is pinned, per scenario, in a headless Quickshell (offscreen):
 
-Each scenario instantiates Service.qml in a headless Quickshell (offscreen)
-and fails if the late result is applied to the model or written to the cache.
-A further scenario pins that a fresh sample requested after the change is
-still accepted normally.
+  (a) test_close_mid_sample_discards_late_result — popup closed 2 ms into an
+      ungrouped sample: the late result is ignored (no model update) and the
+      browser cache is never written.
+  (b) test_group_on_mid_sample_discards_late_result — Group re-enabled 2 ms
+      into an ungrouped sample: same discard guarantees.
+  (d) test_group_off_mid_sample_discards_late_grouped_result — Group turned
+      off over a grouped run (bump-only, no kill): the stale-result check
+      alone must discard the late output.
+  (c) test_fresh_sample_after_close_is_accepted — a fresh sample requested
+      after the change is accepted normally.
+
+Second-pass scenarios (the persistence and revocation-residue windows the
+first round could not see):
+
+  (e) test_cancel_after_output_produced_writes_nothing — the revocation
+      happens AFTER the worker produced and the collector accepted its
+      output: the accepted run wrote no domain entries (the worker persists
+      labels never — _save_browser_cache keeps only _v/_snap), and the
+      revocation leaves nothing label-bearing behind. The old tests cancelled
+      mid-scan and could not see this window; in the old design the domains
+      were already on disk by acceptance time.
+  (f) test_revocation_clears_model_and_purges_cache — with rows (and their
+      [domain] labels) already on screen and a cache file on disk, closing
+      the panel clears topProcs/groupedBy/time and UNLINKS the cache file.
+      Labels do not come back from disk on the next authorized run because
+      they are never persisted.
 
 Run: python3 tests/service_cancel_test.py
 Requires: quickshell on PATH (run under QT_QPA_PLATFORM=offscreen by the test).
@@ -57,6 +68,16 @@ Item {
         page.lateApplied = "YES"
         console.log("RESULT: LATE_RESULT_APPLIED_WHILE_CLOSED")
       }
+      // After Group is on, no row may carry a [label]: an ungrouped sample
+      // that slipped past cancellation would show recovered domains.
+      if (svc.topProcGroup) {
+        for (var i = 0; i < svc.topProcs.length; i++) {
+          if (String(svc.topProcs[i].name).indexOf("[") !== -1) {
+            console.log("RESULT: LABEL_ROWS_AFTER_GROUP_ON")
+            break
+          }
+        }
+      }
     }
     onProcGroupedByChanged: {
       // A grouped result applied after Group was turned off is a stale sample
@@ -70,11 +91,23 @@ Item {
       svc.procPanelOpen = true
       svc.refreshProcTop()
       console.log("RESULT: STARTED group=" + svc.topProcGroup)
-      %s
     }
   }
 
   %s
+
+  %s
+
+  // The panel samples once a second while open (historyTimer's counterpart):
+  // a revoked generation must not leak rows into the accepted stream that
+  // follows it.
+  Timer {
+    id: tickTimer
+    interval: 1000
+    running: svc.procPanelOpen
+    repeat: true
+    onTriggered: svc.refreshProcTop()
+  }
 
   Timer {
     id: quitTimer
@@ -89,16 +122,28 @@ Item {
 """
 
 CLOSE_MID_SAMPLE = """\
-Qt.callLater(function() {
-  svc.procPanelOpen = false
-  console.log("RESULT: CLOSED_MID_SAMPLE")
-})"""
+Timer {
+  id: closeTimer
+  interval: 1
+  running: true
+  repeat: false
+  onTriggered: {
+    svc.procPanelOpen = false
+    console.log("RESULT: CLOSED_MID_SAMPLE")
+  }
+}"""
 
 GROUP_ON_MID_SAMPLE = """\
-Qt.callLater(function() {
-  svc.settings = ({ "topProcGroup": true })
-  console.log("RESULT: GROUP_ON_MID_SAMPLE")
-})"""
+Timer {
+  id: groupOnTimer
+  interval: 1
+  running: true
+  repeat: false
+  onTriggered: {
+    svc.settings = ({ "topProcGroup": true })
+    console.log("RESULT: GROUP_ON_MID_SAMPLE")
+  }
+}"""
 
 REOPEN_AND_SAMPLE = """\
 Timer {
@@ -113,8 +158,27 @@ Timer {
   }
 }"""
 
-GROUP_OFF_MID_SAMPLE = """\
-Qt.callLater(function() { console.log("RESULT: FLIP_SCHEDULED") })"""
+# Revocation AFTER the worker produced its output and the collector applied
+# it (rows on screen): the widest observable point of the output/apply
+# window. In the old design the accepted run had already persisted recovered
+# domains to the cache; in the new design the worker never persists labels,
+# so the cache holds nothing revocable — and the revocation unlinks what
+# remains.
+CLOSE_AFTER_ACCEPTED = """\
+Timer {
+  id: lateCloseTimer
+  interval: 100
+  running: true
+  repeat: true
+  onTriggered: {
+    if (svc.topProcs.length > 0) {
+      lateCloseTimer.running = false
+      console.log("RESULT: SAMPLE_ACCEPTED rows=" + svc.topProcs.length)
+      svc.procPanelOpen = false
+      console.log("RESULT: CLOSED_AFTER_ACCEPTED")
+    }
+  }
+}"""
 
 GROUP_OFF_EXTRA = """\
 Timer {
@@ -201,21 +265,54 @@ class TestLateSampleDiscarded(unittest.TestCase):
                          "a sample closed out mid-flight still wrote the browser cache")
 
     def test_group_on_mid_sample_discards_late_result(self):
-        """(b) Turning Group back on mid-sample: same discard guarantees."""
+        """(b) Turning Group back on mid-sample: the in-flight ungrouped run
+        (reading renderer memory under revoked consent) is cancelled, the late
+        result is discarded, and no row with a recovered [label] appears after
+        the flip."""
         log, cache_path = self._scenario(GROUP_ON_MID_SAMPLE)
         self.assertIn("RESULT: GROUP_ON_MID_SAMPLE", log)
         self.assertNotIn("LATE_RESULT_APPLIED_WHILE_CLOSED", log,
                          "a sample revoked by Group-on still updated the model")
+        self.assertNotIn("LABEL_ROWS_AFTER_GROUP_ON", log,
+                         "a revoked ungrouped sample leaked [label] rows after Group-on")
         domains = cache_domains(cache_path)
         self.assertEqual(domains, {},
                          "a sample revoked by Group-on still wrote the browser cache")
+
+    def test_cancel_after_output_produced_writes_nothing(self):
+        """(e) Revocation after the worker produced its output and the
+        collector accepted it: the accepted run wrote NO domain entries, and
+        the revocation leaves nothing label-bearing behind. In the old design
+        the worker had already persisted the recovered domains to the cache
+        by this point, so this scenario is the one the mid-scan cancels could
+        not see. The worker now keeps labels in memory only."""
+        log, cache_path = self._scenario(CLOSE_AFTER_ACCEPTED)
+        self.assertIn("RESULT: SAMPLE_ACCEPTED", log,
+                      "no sample was accepted before revocation:\n" + log[-800:])
+        self.assertIn("RESULT: CLOSED_AFTER_ACCEPTED", log)
+        self.assertNotIn("LATE_RESULT_APPLIED_WHILE_CLOSED", log)
+        domains = cache_domains(cache_path)
+        self.assertEqual(domains, {},
+                         "the accepted run persisted recovered domains (or the "
+                         "revocation failed to purge them): %r" % domains)
+
+    def test_revocation_clears_model_and_purges_cache(self):
+        """(f) Revocation with rows already on screen: the model is cleared and
+        the cache file is unlinked, not merely skipped for the next write."""
+        log, cache_path = self._scenario(CLOSE_AFTER_ACCEPTED)
+        self.assertIn("RESULT: SAMPLE_ACCEPTED", log,
+                      "no sample was accepted before revocation:\n" + log[-800:])
+        self.assertIn("RESULT: CLOSED_AFTER_ACCEPTED", log)
+        self.assertIn("FINAL lateApplied=no topProcs=0", log,
+                      "revocation did not clear the model:\n" + log[-800:])
+        self.assertFalse(os.path.exists(cache_path),
+                         "revocation did not unlink the browser cache file")
 
     def test_group_off_mid_sample_discards_late_grouped_result(self):
         """(d) A setting change that only invalidates (Group off over a grouped
         run) bumps the epoch without killing: the late result must still be
         discarded by the stale-result check alone."""
-        log, cache_path = self._scenario(GROUP_OFF_MID_SAMPLE,
-                                         extra=GROUP_OFF_EXTRA,
+        log, cache_path = self._scenario("", extra=GROUP_OFF_EXTRA,
                                          group_start="true")
         self.assertIn("RESULT: GROUP_OFF_MID_SAMPLE", log)
         self.assertNotIn("LATE_GROUPED_RESULT_APPLIED_AFTER_GROUP_OFF", log,
