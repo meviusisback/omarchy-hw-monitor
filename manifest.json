@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "id": "meviusisback.hw-monitor",
   "name": "Hardware Monitor",
-  "version": "1.7.3",
+  "version": "1.7.4",
   "author": "meviusisback (original by Edgar Silva)",
   "license": "MIT",
   "description": "GPU, CPU, temperature, and RAM in the bar as sleek icon + figure readouts, with a first-class visual system panel including top processes by RAM and, with grouping off, per-tab hints for Chromium-family browsers.",
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Hardware Monitor",
-    "description": "GPU, CPU, temperature, and RAM load as sleek icon readouts, vertical gauges, or spelled out words. Left click opens the system telemetry panel with top processes by RAM, and — with the Group toggle off — per-tab hints for Chromium-family browsers (it reads their process memory where the kernel allows it; labels live in memory for one sample and are never written to disk — only a CPU snapshot is cached, in a 0600 file in your runtime dir that revoking the sampling deletes).",
+    "description": "GPU, CPU, temperature, and RAM load as sleek icon readouts, vertical gauges, or spelled out words. Left click opens the system telemetry panel with top processes by RAM, and — with the Group toggle off — per-tab hints for Chromium-family browsers (it reads their process memory where the kernel allows it; labels live in memory for one sample and are never written to disk — only a CPU snapshot is cached, in a 0600 file in the plugin's runtime state dir that revoking the sampling deletes and that startup cleans of any legacy label cache).",
     "category": "System",
     "allowMultiple": true,
     "defaultSection": "right",

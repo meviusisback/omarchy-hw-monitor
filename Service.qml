@@ -164,6 +164,22 @@ Item {
   // stato — Process/StdioCollector, watchdog, kill timer, byte guard, sample
   // timer, start() — controlla questo flag. Vedi onDestruction in fondo.
   property bool _destroyed: false
+  // Pulizia una-tantum all'avvio: un aggiornamento da 1.7.2 può aver lasciato
+  // un file cache con etichette [domain] nella radice della runtime dir. Il
+  // purge legacy parte una sola volta, indipendentemente da Group, pannello o
+  // probe, e non avvia alcun campionamento.
+  property bool _startupPurgeLaunched: false
+  // Una revoca che arriva mentre un purge (es. quello legacy d'avvio) è in
+  // volo non può essere scartata: il purge legacy non tocca la cache
+  // corrente, quindi la revoca deve accodarsi e partire appena il worker
+  // esce. Senza questo, chiudere il pannello nei primi millisecondi lascia
+  // la cache corrente sul disco.
+  property bool _pendingFullPurge: false
+  // Stessa coda per il purge legacy: se all'avvio un altro purge è in volo,
+  // la pulizia una-tantum non deve andare persa. Un purge completo in corso
+  // coprirebbe già il vecchio percorso, ma la chiamata legacy accodata rende
+  // l'esito deterministico e riportabile.
+  property bool _pendingLegacyPurge: false
 
   // Cumulative jiffies from the previous tick. CPU usage is the ratio between
   // two samples, so there is nothing to show until the second one lands.
@@ -467,10 +483,36 @@ Item {
   // fisso, mai una shell). Il purge è asincrone e breve (~20 ms): mentre
   // gira, refreshProcTop non parte, così un campione appena autorizzato non
   // riscrive la cache prima che il purge la cancelli.
-  function _purgeBrowserCache() {
-    if (_destroyed || cachePurgeProcess.running) return
-    cachePurgeProcess.command = ["/usr/bin/python3", procTopPath, "--purge-cache"]
+  //
+  // `legacyOnly` è la pulizia una-tantum all'avvio: il worker elimina solo il
+  // vecchio file 1.7.2 nella radice della runtime dir (nome esatto), senza
+  // toccare la cache corrente e senza avviare alcuna scansione. Ritorna true
+  // se il processo è partito; false se la richiesta è stata accodata dietro
+  // un purge già in volo.
+  function _purgeBrowserCache(legacyOnly) {
+    if (_destroyed) return false
+    if (cachePurgeProcess.running) {
+      // Un purge completo accoda una revoca (deve cancellare la cache
+      // corrente). Un purge legacy accodato viene ritentato appena il worker
+      // esce, così la pulizia d'avvio non si perde.
+      if (legacyOnly) _pendingLegacyPurge = true
+      else _pendingFullPurge = true
+      return false
+    }
+    var cmd = ["/usr/bin/python3", procTopPath, "--purge-cache"]
+    if (legacyOnly) cmd.push("--legacy")
+    cachePurgeProcess.command = cmd
     cachePurgeProcess.running = true
+    return true
+  }
+
+  // Avvio del plugin: una sola purga legacy, senza dipendere da Group, dal
+  // pannello aperto o da un probe. Un secondo avvio non trova più nulla (il
+  // worker lo riporta con purged=false), quindi è idempotente.
+  function _purgeLegacyCacheOnce() {
+    if (_destroyed || _startupPurgeLaunched) return
+    _startupPurgeLaunched = true
+    _purgeBrowserCache(true)
   }
 
   // Il pannello si chiude: niente più autorizzazione a campionare. Bump
@@ -685,6 +727,22 @@ Item {
     id: cachePurgeProcess
     stdout: StdioCollector { id: cachePurgeOut; waitForEnd: false }
     stderr: StdioCollector { id: cachePurgeErr; waitForEnd: false }
+    onExited: {
+      if (root._destroyed) return
+      // Una revoca arrivata mentre il purge precedente era in volo: ora che
+      // il worker è uscito, il purge completo può cancellare la cache
+      // corrente che il purge legacy non tocca.
+      if (root._pendingFullPurge) {
+        root._pendingFullPurge = false
+        // Il purge completo copre anche il vecchio percorso: niente seconda
+        // chiamata legacy accodata.
+        root._pendingLegacyPurge = false
+        root._purgeBrowserCache(false)
+      } else if (root._pendingLegacyPurge) {
+        root._pendingLegacyPurge = false
+        root._purgeBrowserCache(true)
+      }
+    }
   }
 
   // Watchdog kill-before-next-tick: 0.4 s di lettura interna << 2 s << 3 s di
@@ -899,5 +957,11 @@ Item {
   // for a moment while the window/screen is being torn down or hotplugged —
   // exactly the window where start() must not run.
   onActiveChanged: if (!_destroyed && active) start()
-  Component.onCompleted: start()
+  // La purga legacy precede start(): gira anche quando active è false, e non
+  // richiede né Group né pannello né probe. start() può quindi avviare la
+  // discovery senza che un vecchio file di etichette resti sul disco.
+  Component.onCompleted: {
+    _purgeLegacyCacheOnce()
+    start()
+  }
 }

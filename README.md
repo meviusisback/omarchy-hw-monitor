@@ -322,23 +322,30 @@ Run the probe yourself to see what it found:
 A sensor missing from that output is one this machine does not expose, and the
 widget renders a dash rather than a zero that looks like real data.
 
-`proc_top.py` keeps one small state file in the run directory:
-`/run/user/<uid>/hw_monitor_browser_cache.json` (0600; **on a default setup
-that is tmpfs**, cleared on logout — the widget uses whatever
+`proc_top.py` keeps one small state file in its own run-directory subfolder:
+`/run/user/<uid>/hw-monitor/hw_monitor_browser_cache.json` (0600; **on a
+default setup that is tmpfs**, cleared on logout — the widget uses whatever
 `$XDG_RUNTIME_DIR` points at and does not check the filesystem type, so a
 runtime dir you have moved to disk keeps the file). It holds only the
 previous CPU snapshot and a version marker — **never the labels**. Tab
 labels are a domain read out of a renderer's memory; they live in the
 worker's memory for the length of one sample and die with the process, so
-nothing a revoked sample recovered can outlive it on disk. A cache file
-written by an older version has its label entries dropped the first time it
-is loaded. The snapshot is what makes a poll cost 20–40 ms instead of
-re-scanning `/proc` twice. Revoking the sampling — closing the panel,
-turning Group back on, switching the sort, hiding the section — also
-deletes the file outright (along with any temp file a killed worker left
-behind); the next authorized sample rebuilds it. Without a writable runtime
-directory the cache is skipped rather than written elsewhere. Deleting the
-file at any time is safe — the next poll rebuilds it.
+nothing a revoked sample recovered can outlive it on disk. The snapshot is
+what makes a poll cost 20–40 ms instead of re-scanning `/proc` twice.
+
+Versions 1.7.2 and earlier wrote that cache at the runtime root. On startup,
+1.7.4 runs one idempotent `proc_top.py --purge-cache --legacy` pass that
+removes only that old fixed-name file (verified as a regular file owned by
+you). It does not start a process sample or a probe, and it does not need
+Group on or the panel open; a second startup finds nothing and reports it.
+Revoking the sampling — closing the panel, turning Group back on, switching
+the sort, hiding the section — deletes the current cache outright (along
+with any temp file a killed worker left in the plugin's own state dir); the
+next authorized sample rebuilds it. The purge never prefix-matches the
+shared runtime root, so a file outside `hw-monitor/` is untouched. Without a
+writable runtime directory the cache and the purge are skipped with a
+message rather than writing elsewhere. Deleting the file at any time is
+safe — the next poll rebuilds it.
 
 ## Removal
 
@@ -349,10 +356,12 @@ omarchy plugin remove meviusisback.hw-monitor
 That drops it from the bar and deletes the plugin. Per-widget settings live in
 the shell's own config (`~/.config/omarchy/shell.json`) and are left for the
 shell to prune — remove the widget's entry there if you want a clean slate. The
-process-list cache at `/run/user/<uid>/hw_monitor_browser_cache.json` is on
-tmpfs on a default setup and disappears at logout; delete it by hand if you want
-it gone sooner, together with any `.hw_monitor_cache.*.tmp` left beside it by a
-killed poll.
+process-list cache at `/run/user/<uid>/hw-monitor/hw_monitor_browser_cache.json`
+is on tmpfs on a default setup and disappears at logout; delete it by hand if you
+want it gone sooner, together with any `.hw_monitor_cache.*.tmp` left beside it
+by a killed poll. An upgraded 1.7.2 install also has the old
+`/run/user/<uid>/hw_monitor_browser_cache.json` at the runtime root; 1.7.4
+removes it on the next startup.
 
 ## License
 

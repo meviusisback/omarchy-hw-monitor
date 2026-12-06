@@ -205,7 +205,7 @@ def make_sandbox(dirname):
     return sandbox
 
 
-def run_harness(service_qml, cache_path, action, extra="", group_start="false"):
+def run_harness(service_qml, runtime_dir, action, extra="", group_start="false"):
     """Run one scenario in Quickshell offscreen; return the combined log."""
     body = HARNESS % (group_start, action, extra)
     qml_path = os.path.join(os.path.dirname(service_qml), "harness.qml")
@@ -213,7 +213,7 @@ def run_harness(service_qml, cache_path, action, extra="", group_start="false"):
         fh.write(body)
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
-    env["XDG_RUNTIME_DIR"] = os.path.dirname(cache_path)
+    env["XDG_RUNTIME_DIR"] = runtime_dir
     proc = subprocess.run(
         ["quickshell", "-p", qml_path],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -255,7 +255,14 @@ class TestLateSampleDiscarded(unittest.TestCase):
         check that nothing revives or preserves it.
         """
         rundir = tempfile.mkdtemp(prefix="runtime-", dir=self._tmp.name)
-        cache_path = os.path.join(rundir, "hw_monitor_browser_cache.json")
+        # The current cache lives in the plugin's own state subdirectory. The
+        # startup legacy purge targets only the old runtime-root path, so a
+        # seed planted here survives startup and is what revocation must
+        # unlink. (Seeding the old path would make these tests pass vacuously:
+        # the startup purge removes it before any scenario runs.)
+        state_dir = os.path.join(rundir, "hw-monitor")
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        cache_path = os.path.join(state_dir, "hw_monitor_browser_cache.json")
         shutil.copy(os.path.join(self.sandbox, "HwService.qml"),
                     os.path.join(rundir, "HwService.qml"))
         for name in BUNDLE:
@@ -267,7 +274,7 @@ class TestLateSampleDiscarded(unittest.TestCase):
                     "6244:6249": {"label": "vivaldi-bin [seeded.example]",
                                   "ts": time.time(), "resolved": True},
                 }, fh)
-        log = run_harness(os.path.join(rundir, "HwService.qml"), cache_path,
+        log = run_harness(os.path.join(rundir, "HwService.qml"), rundir,
                           action, extra, group_start)
         return log, cache_path
 

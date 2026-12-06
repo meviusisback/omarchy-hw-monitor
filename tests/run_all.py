@@ -17,12 +17,18 @@ per file on every invocation):
   tests/proc_top_test.py          — worker bounds; no-label persistence; the
                                     runtime-dir refusal (unset/empty/relative
                                     XDG_RUNTIME_DIR -> disabled, never the
-                                    CWD); the per-run token round-trip
+                                    CWD); legacy-only purge reporting and the
+                                    no-shared-root-prefix rule; the per-run
+                                    token round-trip
   tests/service_cancel_test.py    — headless-Quickshell cancellation
                                     scenarios ((a) close, (b) Group-on,
                                     (c) fresh-after-close, (d) Group-off
                                     bump-only, (e) after-output,
                                     (f) clear-and-purge)
+  tests/startup_purge_test.py     — headless-Quickshell startup purge of
+                                    1.7.2 legacy labels: sampling disabled,
+                                    idempotent second startup, foreign cache
+                                    untouched, Group-off/panel-closed
   tests/model_test.js             — Model.js parsing/formatting
   tests/guard_deletion_sweep.py   — sweep: every guard is load-bearing
 
@@ -37,7 +43,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-PYTHON_FILES = ["hw_probe_test.py", "proc_top_test.py", "service_cancel_test.py"]
+PYTHON_FILES = ["hw_probe_test.py", "proc_top_test.py", "service_cancel_test.py",
+                "startup_purge_test.py"]
 
 DESCRIPTIONS = {
     "test_close_mid_sample_discards_late_result":
@@ -52,6 +59,14 @@ DESCRIPTIONS = {
         "(e) revocation after the worker's output -> nothing new in the cache",
     "test_revocation_clears_model_and_purges_cache":
         "(f) revocation with rows on screen -> model cleared, cache unlinked",
+    "test_startup_purge_removes_legacy_label_with_sampling_disabled":
+        "startup, sampling disabled -> 1.7.2 label purged, no sample/probe",
+    "test_startup_purge_is_idempotent":
+        "startup twice -> same clean state, no error",
+    "test_foreign_cache_file_is_not_touched":
+        "startup purge leaves a cache outside the plugin runtime alone",
+    "test_purge_runs_with_group_off_and_panel_closed":
+        "Group off + panel closed -> startup purge still runs, no sample",
 }
 
 
@@ -118,7 +133,7 @@ def main():
             print(out[-3000:])
 
     print()
-    print("HEADLESS-QUICKSHELL SCENARIOS (tests/service_cancel_test.py):")
+    print("HEADLESS-QUICKSHELL SCENARIOS (tests/service_cancel_test.py, tests/startup_purge_test.py):")
     for test_name, desc in DESCRIPTIONS.items():
         print("  %-55s %s" % (test_name, desc))
 
