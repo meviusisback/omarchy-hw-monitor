@@ -246,7 +246,12 @@ no polling script on a timer for that. Two documented helpers do fork:
 telemetry) and `proc_top.py` up to every 3 s, but only while the system panel
 is open **and** the top-processes section is visible (`showTopProcs: true`).
 Hiding the section also cancels an in-flight sample, so it cannot write the
-browser cache after the fact. During discovery, `hw-probe` bounds its own
+browser cache after the fact. The same cancellation covers the other ways a
+sampling authorization is revoked while a helper is mid-run: closing the panel
+and turning the Group toggle back on both bump the sample's generation token,
+so the worker is killed and a result that still slips through is discarded —
+it never reaches the panel model, and the domain it recovered is never
+written to the cache. During discovery, `hw-probe` bounds its own
 `nvidia-smi` child with a 5 s kill-after-1 s `timeout` (under the widget's 8 s
 watchdog), so a hung discovery subprocess cannot outlive the probe.
 

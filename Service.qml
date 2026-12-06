@@ -103,6 +103,17 @@ Item {
   property string procTopTime: ""
   property bool procTopFailed: false
   property string procGroupedBy: "none"
+  // Generazione del campione top-processi. Ogni richiesta parte con un token
+  // nuovo: chiudere il pannello, riattivare Group o invalidare un'impostazione
+  // incrementa l'epoch, così il risultato di un worker ancora in volo arriva
+  // "vecchio" e viene scartato — non tocca il model, non entra nella cache e
+  // non contribuisce domini recuperati. Il token parte da 1: 0 significa
+  // "nessun campione in volo o valido".
+  property int procTopEpoch: 0
+  // Epoch del run attualmente in volo. Il collector confronta questo con
+  // procTopEpoch al momento dell'output: se divergono, il run è stato
+  // invalidato mentre girava e il suo output va buttato.
+  property int _procTopRunningEpoch: 0
   readonly property int topProcCount: intSetting("topProcCount", 6, 3, 12)
   readonly property string topProcSort: {
     var want = String(setting("topProcSort", "ram")).trim().toLowerCase()
@@ -358,6 +369,10 @@ Item {
     var cmd = ["/usr/bin/python3", procTopPath, "--top", String(topProcCount), "--sort", topProcSort]
     if (topProcGroup) cmd.push("--group")
     procTopProcess.command = cmd
+    // Il run parte marchiato con la generazione corrente: ogni invalidazione
+    // successiva (chiusura pannello, Group riattivato, cambio sort) bumpa
+    // l'epoch e rende vecchio questo output prima che arrivi.
+    _procTopRunningEpoch = procTopEpoch
     _procTopBase = String(procTopOut.text).length
     _procTopErrBase = String(procTopErr.text).length
     procTopProcess.running = true
@@ -368,26 +383,69 @@ Item {
   // Le guardie in refreshProcTop restano valide: a pannello chiuso non parte.
   // Il veto è ripetuto qui perché questi due handler scrivono _lastProcTopTry
   // prima di chiamare: senza, muterebbero stato su un oggetto già distrutto.
+  //
+  // Un cambio di sort cambia argv del worker in volo: il run attivo era partito
+  // per la richiesta vecchia, quindi viene annullato (kill + epoch bump) e il
+  // risultato tardivo non può né aggiornare il model né finire in cache.
   onTopProcSortChanged: {
     if (_destroyed) return
     _lastProcTopTry = 0
+    _cancelProcTopSample()
     refreshProcTop()
   }
+  // Tornare a Group riattiva di nuovo i domini: il run partito senza --group
+  // stava leggendo la memoria dei renderer con il consenso ormai revocato.
+  // Stessa sorte del cambio sort: annullamento + epoch bump, il risultato
+  // tardivo arriva vecchio e viene scartato dal collector.
   onTopProcGroupChanged: {
     if (_destroyed) return
     _lastProcTopTry = 0
+    // Qualsiasi cambio di Group invalida il run in volo: era partito per
+    // l'argv precedente e la sua forma non è più quella richiesta. L'epoch
+    // bump basta a scartare l'output tardivo; il kill serve solo quando il
+    // cambio REVOCA una lettura di memoria renderer in corso, cioè tornando
+    // a Group (il run ungrouped sta leggendo i renderer con il consenso
+    // ormai revocato). Spegnere Group su un run grouped non legge nulla di
+    // sensibile: si lascia finire e il collector butta il risultato.
+    if (topProcGroup) {
+      _cancelProcTopSample()
+    } else {
+      procTopEpoch++
+    }
     refreshProcTop()
+  }
+
+  // Annulla il campione top-processi in volo: kill del worker, stop dei timer
+  // di guardia e bump dell'epoch così un output che fosse già in coda viene
+  // scartato dal collector invece di essere applicato. Chiamato quando lo
+  // stato che autorizza la lettura cambia (pannello chiuso, Group riattivato,
+  // sort cambiato): il worker in volo è partito per una richiesta che non
+  // è più valida.
+  function _cancelProcTopSample() {
+    if (_destroyed) return
+    procTopEpoch++
+    if (procTopProcess && procTopProcess.running) {
+      procTopProcess.running = false
+      procTopWatchdog.stop()
+      procTopKillTimer.restart()
+      procTopByteGuard.stop()
+    }
+  }
+
+  // Il pannello si chiude: niente più autorizzazione a campionare. Bump
+  // dell'epoch PRIMA del kill: anche se il processo riuscisse a scrivere un
+  // ultimo flusso, l'epoch mismatch lo fa scartare.
+  onProcPanelOpenChanged: {
+    if (_destroyed || procPanelOpen) return
+    _cancelProcTopSample()
   }
 
   // The section can be switched off while the panel is still open. Cancel a
   // worker already in flight as well, so that last sample cannot scan
   // renderers and refresh the browser cache after the user opted out.
   onShowTopProcsChanged: {
-    if (_destroyed || showTopProcs || !procTopProcess || !procTopProcess.running) return
-    procTopProcess.running = false
-    procTopWatchdog.stop()
-    procTopKillTimer.restart()
-    procTopByteGuard.stop()
+    if (_destroyed || showTopProcs) return
+    _cancelProcTopSample()
   }
 
   // ----------------------------------------------------------------- files
@@ -531,6 +589,12 @@ Item {
       waitForEnd: false
       onStreamFinished: {
         if (root._destroyed) return
+        // Scarto del risultato tardivo: se l'epoch è avanzata da quando questo
+        // run è partito (pannello chiuso, Group riattivato, sort cambiato, o
+        // showTopProcs spento), il campione è vecchio. Non aggiorna il model,
+        // non marca successo e non entra in cache: la lettura della memoria
+        // dei renderer che lo ha prodotto non è più autorizzata.
+        if (root._procTopRunningEpoch !== root.procTopEpoch) return
         // parseProcTop degrades fail-soft on every shape it documents, but an
         // exotic value type can still throw: catch it so the section flags a
         // failure instead of freezing silently. The watchdog is stopped in
@@ -563,6 +627,16 @@ Item {
       if (root._destroyed) return
       procTopWatchdog.stop()
       procTopKillTimer.stop()
+      // Run annullato o terminato: la generazione non è più "in volo". Un
+      // risultato che arriva da qui in poi con l'epoch del run vecchio è
+      // già filtrato dal collector; azzerare il running-epoch evita che un
+      // successivo avvio erediti per errore il marchio di un run precedente
+      // se refreshProcTop venisse chiamato senza passare dal bump.
+      if (root._procTopRunningEpoch === root.procTopEpoch) {
+        // Uscita normale: il collector ha già consumato (o consumerà) l'output.
+        return
+      }
+      root._procTopRunningEpoch = 0
     }
   }
 
