@@ -103,6 +103,20 @@ Item {
   property string procTopTime: ""
   property bool procTopFailed: false
   property string procGroupedBy: "none"
+  // Generazione del campione top-processi. Ogni richiesta parte con un token
+  // nuovo: chiudere il pannello, riattivare Group o invalidare un'impostazione
+  // incrementa l'epoch, così il risultato di un worker ancora in volo arriva
+  // "vecchio" e viene scartato — non tocca il model, e poiché il worker non
+  // persiste etichette, un campione scartato non lascia nulla su disco né
+  // contribuisce domini recuperati. Il token parte da 1: 0 significa
+  // "nessun campione in volo o valido".
+  property int procTopEpoch: 0
+  // Token del run attualmente in volo. L'output del worker lo riporta: il
+  // collector accetta solo un risultato il cui token coincide con l'epoch
+  // corrente — la validazione è per-RUN, non per-collector, così un risultato
+  // del run A cancellato che arriva dopo lo spawn di B porta il token di A,
+  // che ormai non coincide, e viene scartato anche se il collector è lo stesso.
+  property int _procTopRunningToken: 0
   readonly property int topProcCount: intSetting("topProcCount", 6, 3, 12)
   readonly property string topProcSort: {
     var want = String(setting("topProcSort", "ram")).trim().toLowerCase()
@@ -352,11 +366,20 @@ Item {
   // la stringa grezza del setting non tocca mai argv. Niente PATH, niente shell.
   function refreshProcTop() {
     if (_destroyed || !active || !procPanelOpen || !showTopProcs || procTopProcess.running) return
+    if (cachePurgeProcess.running) return
     var now = Date.now()
     if (_lastProcTopTry > 0 && now - _lastProcTopTry < 3000) return
     _lastProcTopTry = now
     var cmd = ["/usr/bin/python3", procTopPath, "--top", String(topProcCount), "--sort", topProcSort]
     if (topProcGroup) cmd.push("--group")
+    // Token di QUESTO run, viaggiando nell'argv e tornando nell'output: il
+    // collector valida il risultato contro il token del suo stesso run, non
+    // contro l'epoch corrente del servizio. Due run sovrapposti condividono
+    // lo stesso StdioCollector: se il collector leggesse lo stato corrente, un
+    // risultato del run A cancellato che arriva dopo lo spawn del run B
+    // vedrebbe il token di B e verrebbe accettato come B.
+    _procTopRunningToken = procTopEpoch
+    cmd.push("--run-token", String(_procTopRunningToken))
     procTopProcess.command = cmd
     _procTopBase = String(procTopOut.text).length
     _procTopErrBase = String(procTopErr.text).length
@@ -368,26 +391,102 @@ Item {
   // Le guardie in refreshProcTop restano valide: a pannello chiuso non parte.
   // Il veto è ripetuto qui perché questi due handler scrivono _lastProcTopTry
   // prima di chiamare: senza, muterebbero stato su un oggetto già distrutto.
+  //
+  // Un cambio di sort cambia argv del worker in volo: il run attivo era partito
+  // per la richiesta vecchia, quindi viene annullato (kill + epoch bump) e il
+  // risultato tardivo non può né aggiornare il model né finire in cache.
   onTopProcSortChanged: {
     if (_destroyed) return
     _lastProcTopTry = 0
+    _cancelProcTopSample()
     refreshProcTop()
   }
+  // Tornare a Group riattiva di nuovo i domini: il run partito senza --group
+  // stava leggendo la memoria dei renderer con il consenso ormai revocato.
+  // Stessa sorte del cambio sort: annullamento + epoch bump, il risultato
+  // tardivo arriva vecchio e viene scartato dal collector.
   onTopProcGroupChanged: {
     if (_destroyed) return
     _lastProcTopTry = 0
+    // Qualsiasi cambio di Group invalida il run in volo: era partito per
+    // l'argv precedente e la sua forma non è più quella richiesta. L'epoch
+    // bump basta a scartare l'output tardivo; il kill serve solo quando il
+    // cambio REVOCA una lettura di memoria renderer in corso, cioè tornando
+    // a Group (il run ungrouped sta leggendo i renderer con il consenso
+    // ormai revocato). Spegnere Group su un run grouped non legge nulla di
+    // sensibile: si lascia finire e il collector butta il risultato.
+    if (topProcGroup) {
+      _cancelProcTopSample()
+    } else {
+      // Bump-only: nessuna lettura da revocare, ma il campione in volo è
+      // lo stesso invalidato, e lo stato recuperato va pulito come per le
+      // altre revoche.
+      procTopEpoch++
+      _clearRecoveredProcState()
+    }
     refreshProcTop()
+  }
+
+  // Annulla il campione top-processi: kill del worker, stop dei timer
+  // di guardia, bump dell'epoch così un output che fosse già in coda viene
+  // scartato dal collector, e CANCELLAZIONE di ciò che un campione
+  // precedente ha già recuperato. Chiamato quando lo stato che autorizza la
+  // lettura cambia (pannello chiuso, Group riattivato, sort cambiato,
+  // sezione nascosta): il worker in volo è partito per una richiesta che non
+  // è più valida, e i domini già recuperati non devono sopravvivere alla
+  // revoca né sullo schermo né su disco.
+  function _cancelProcTopSample() {
+    if (_destroyed) return
+    procTopEpoch++
+    if (procTopProcess && procTopProcess.running) {
+      procTopProcess.running = false
+      procTopWatchdog.stop()
+      procTopKillTimer.restart()
+      procTopByteGuard.stop()
+    }
+    _clearRecoveredProcState()
+  }
+
+  // Pulisce ciò che i campioni precedenti hanno già recuperato: le righe del
+  // model (con le loro etichette [domain]) e il file cache su disco. Non è
+  // "salta la prossima scrittura": è unlink di ciò che c'è, e azzeramento di
+  // ciò che è sullo schermo, così nessun dominio recuperato sopravvive alla
+  // revoca. Un nuovo campione autorizzato ripopola il model da una lettura
+  // fresca — le etichette non tornano dal disco perché non si persistono più.
+  function _clearRecoveredProcState() {
+    if (_destroyed) return
+    topProcs = []
+    procGroupedBy = "none"
+    procTopTime = ""
+    procTopFailed = false
+    _purgeBrowserCache()
+  }
+
+  // Unlink della cache browser: Quickshell non ha un'unlink, quindi la
+  // revoca passa dal worker con `--purge-cache` (argv allowlistato, literal
+  // fisso, mai una shell). Il purge è asincrone e breve (~20 ms): mentre
+  // gira, refreshProcTop non parte, così un campione appena autorizzato non
+  // riscrive la cache prima che il purge la cancelli.
+  function _purgeBrowserCache() {
+    if (_destroyed || cachePurgeProcess.running) return
+    cachePurgeProcess.command = ["/usr/bin/python3", procTopPath, "--purge-cache"]
+    cachePurgeProcess.running = true
+  }
+
+  // Il pannello si chiude: niente più autorizzazione a campionare. Bump
+  // dell'epoch PRIMA del kill: anche se il processo riuscisse a scrivere un
+  // ultimo flusso, l'epoch mismatch lo fa scartare.
+  onProcPanelOpenChanged: {
+    if (_destroyed || procPanelOpen) return
+    _cancelProcTopSample()
   }
 
   // The section can be switched off while the panel is still open. Cancel a
   // worker already in flight as well, so that last sample cannot scan
   // renderers and refresh the browser cache after the user opted out.
   onShowTopProcsChanged: {
-    if (_destroyed || showTopProcs || !procTopProcess || !procTopProcess.running) return
-    procTopProcess.running = false
-    procTopWatchdog.stop()
-    procTopKillTimer.restart()
-    procTopByteGuard.stop()
+    if (_destroyed || showTopProcs) return
+    _cancelProcTopSample()
   }
 
   // ----------------------------------------------------------------- files
@@ -531,17 +630,24 @@ Item {
       waitForEnd: false
       onStreamFinished: {
         if (root._destroyed) return
-        // parseProcTop degrades fail-soft on every shape it documents, but an
-        // exotic value type can still throw: catch it so the section flags a
-        // failure instead of freezing silently. The watchdog is stopped in
-        // onExited, not here — a helper that closes stdout and then hangs
-        // must still be killed.
+        // Scarto del risultato tardivo, per RUN: l'output porta il token del
+        // run che lo ha prodotto (passato nell'argv, riportato nel JSON). Il
+        // collector è condiviso tra run sovrapposti, quindi confrontare lo
+        // stato corrente del servizio non basterebbe — un risultato di A che
+        // arriva dopo lo spawn di B vedrebbe lo stato di B e verrebbe
+        // accettato. Con il token nell'output, un risultato è valido solo se
+        // il suo token coincide con l'epoch corrente: pannello chiuso, Group
+        // riattivato, sort cambiato, sezione nascosta, o run soppiantato da
+        // uno spawn più recente — in tutti i casi il token del run non
+        // coincide più e l'output è buttato. E poiché il worker non persiste
+        // etichette, un campione scartato non lascia nulla su disco.
         var res = null
         try { res = Model.parseProcTop(text, 12) } catch (e) { res = null }
         if (!res) {
           root.procTopFailed = true
           return
         }
+        if (res.token === null || res.token !== root.procTopEpoch) return
         var list = res.rows
         if (list.length > 0 || String(text).indexOf('"procs"') !== -1) {
           root.topProcs = list
@@ -563,7 +669,22 @@ Item {
       if (root._destroyed) return
       procTopWatchdog.stop()
       procTopKillTimer.stop()
+      // Il token di validazione vive nell'output del worker (per-run), quindi
+      // qui non c'è niente da azzerare: un output tardivo porta il token del
+      // SUO run, che non coincide più con l'epoch corrente se il run è stato
+      // revocato o soppiantato, e il collector lo scarta da solo.
     }
+  }
+
+  // Revoca lato disco: `proc_top.py --purge-cache` cancella la cache (e i
+  // temp orfani di un run ucciso). Il collector non serve: l'output è un
+  // literal "{}"; gli errori finiscono in stderr e la revoca non ha un
+  // percorso di fallimento che serva propagare — un purge mancato lascia sul
+  // disco solo `_v`/`_snap`, mai etichette, da quando non si persistono più.
+  Process {
+    id: cachePurgeProcess
+    stdout: StdioCollector { id: cachePurgeOut; waitForEnd: false }
+    stderr: StdioCollector { id: cachePurgeErr; waitForEnd: false }
   }
 
   // Watchdog kill-before-next-tick: 0.4 s di lettura interna << 2 s << 3 s di
@@ -739,6 +860,7 @@ Item {
     if (procTopProcess.running) procTopProcess.running = false
     if (nvidiaProcess.running) nvidiaProcess.running = false
     if (probeProcess.running) probeProcess.running = false
+    if (cachePurgeProcess.running) cachePurgeProcess.running = false
   }
 
   // -------------------------------------------------------------- lifetime

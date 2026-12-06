@@ -128,12 +128,24 @@ KeyboardPanel {
     } else {
       root.cpuHistory = []
       root.settingsOpen = false
+      // Chiudere il pannello revoca l'autorizzazione a campionare. Il Service
+      // bumpa l'epoch e killa il worker: un output tardivo arriva con l'epoch
+      // vecchia e viene scartato dal collector.
+      hw._cancelProcTopSample()
       hw.procPanelOpen = false
     }
   }
 
   onShowTopProcsChanged: {
-    if (root.open) hw.procPanelOpen = root.showTopProcs
+    // Section spenta mentre il pannello è aperto: revoca anche lì, così
+    // procPanelOpen resta onesto e il Service annulla il run in volo.
+    if (!root.open) return
+    if (root.showTopProcs) {
+      hw.procPanelOpen = true
+    } else {
+      hw._cancelProcTopSample()
+      hw.procPanelOpen = false
+    }
   }
 
   focusTarget: keyCatcher
