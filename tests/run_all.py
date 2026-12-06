@@ -50,12 +50,26 @@ DESCRIPTIONS = {
 
 
 def run_python_file(name, verbose):
+    """Run one test file by ABSOLUTE PATH, as a script.
+
+    The module-name invocation (`python -m unittest proc_top_test`) resolves
+    the name against the interpreter's global sys.path, so on a host with a
+    copy of the suite earlier on the path (a scratch checkout, an installed
+    package, PYTHONPATH pollution) it silently ran a DIFFERENT, stale copy of
+    the file — the runner reported SUITE FAILED over tests that pass here,
+    while the named file passed on its own. A file path cannot be shadowed:
+    it is looked up exactly where this repo puts it, derived from __file__,
+    never from the caller's working directory. Each test file ends in
+    unittest.main(), so script mode runs the same tests.
+    """
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
-    cmd = [sys.executable, "-m", "unittest", "-v"] if verbose else \
-          [sys.executable, "-m", "unittest"]
-    proc = subprocess.run(cmd + [name[:-3].replace(os.sep, ".")],
-                          cwd=HERE, env=env, timeout=900,
+    # No PYTHONPATH: the test files derive their own paths from __file__, and
+    # an inherited search path is how the stale-copy resolution happened.
+    env.pop("PYTHONPATH", None)
+    path = os.path.join(HERE, name)
+    cmd = [sys.executable, path] + (["-v"] if verbose else [])
+    proc = subprocess.run(cmd, cwd=HERE, env=env, timeout=900,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out = proc.stdout.decode() + proc.stderr.decode()
     ran = re.search(r"^Ran (\d+) tests?", out, re.M)

@@ -50,10 +50,6 @@ class TestScanHostsCap(unittest.TestCase):
         self.assertGreater(len(planted), 100)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestWorkerPersistsNoLabels(unittest.TestCase):
     """The worker never persists recovered domain labels to disk.
 
@@ -184,3 +180,7 @@ class TestRunToken(unittest.TestCase):
             capture_output=True, timeout=120)
         payload = json.loads(out.stdout.decode())
         self.assertIsNone(payload.get("token"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
