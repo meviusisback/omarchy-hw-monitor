@@ -17,15 +17,17 @@ disambiguati: ruolo dal cmdline ([main], [gpu], [ext], [zygote]...) oppure
 dominio del tab letto dai segmenti anonimi di /proc/<pid>/mem (sola lettura,
 budget di byte/tempo). L'host è quello più frequente in memoria: un CDN molto
 usato può oscurare l'origin, quindi il dominio è un indizio, non una verità.
-Stato su disco: /run/user/<uid>/hw_monitor_browser_cache.json (0600, tmpfs).
-Contiene solo il baseline CPU (`_snap`): le etichette dei tab — che per un
-browser sono domini letti nella memoria del renderer — restano nella memoria
-del worker e muoiono con il processo, mai su disco. Un file legacy scritto da
-una versione precedente perde le etichette al primo caricamento. Serve a non
-ripetere la scansione a ogni poll: se manca una runtime dir dell'utente il
-caching si disattiva, senza scrivere altrove.
-Modalità: `--purge-cache` cancella cache e temp file orfani (revoca lato
-pannello).
+Stato su disco: /run/user/<uid>/hw-monitor/hw_monitor_browser_cache.json
+(0600, tmpfs). Contiene solo il baseline CPU (`_snap`): le etichette dei tab —
+che per un browser sono domini letti nella memoria del renderer — restano
+nella memoria del worker e muoiono con il processo, mai su disco. Un file
+legacy scritto da una versione precedente perde le etichette al primo
+caricamento. Serve a non ripetere la scansione a ogni poll: se manca una
+runtime dir dell'utente il caching si disattiva, senza scrivere altrove.
+Modalità: `--purge-cache` cancella la cache e i temp file del solo state dir
+del plugin (revoca lato pannello); `--purge-cache --legacy` elimina soltanto
+il vecchio file 1.7.2 nella radice della runtime dir, per la pulizia una-tantum
+all'avvio. Il purge non avvia alcun campionamento o scansione.
 Errori: {} su stdout, una riga su stderr, exit 0 (refuse-softly).
 Solo stdlib, nessuna rete.
 """
@@ -333,6 +335,12 @@ def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
 
 BROWSER_COMMS = ("brave", "chrome", "chromium", "msedge", "vivaldi")
 CACHE_NAME = "hw_monitor_browser_cache.json"
+# Stato del plugin in una sottodirectory propria: i file temporanei e la cache
+# non stanno nella radice condivisa della runtime dir, quindi il purge non ha
+# bisogno di fare prefix-matching su file di altri processi.
+STATE_DIR_NAME = "hw-monitor"
+CACHE_TMP_PREFIX = ".hw_monitor_cache."
+CACHE_TMP_SUFFIX = ".tmp"
 CACHE_VERSION = 2
 CACHE_MAX_BYTES = 256 * 1024
 SNAP_CACHE_MAX_AGE = 10.0
@@ -459,8 +467,40 @@ def _runtime_dir():
     return ""
 
 
-def _browser_cache_path():
-    """Percorso della cache, o "" se non c'è una runtime dir sicura.
+def _state_dir(create=False):
+    """Directory di stato del plugin sotto la runtime dir, o "".
+
+    È una sottodirectory dedicata (0700) e verificata: proprietario uid,
+    nessun bit di scrittura per gruppo/altri. Solo qui vivono cache e temp
+    file, così il purge tocca esclusivamente artefatti del plugin e non fa
+    prefix-matching sulla radice condivisa della runtime dir.
+    """
+    base = _runtime_dir()
+    if not base or not os.path.isabs(base):
+        return ""
+    path = os.path.join(base, STATE_DIR_NAME)
+    if create:
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return ""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return ""
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return ""
+    if info.st_mode & 0o022:
+        return ""
+    if not os.access(path, os.W_OK | os.X_OK):
+        return ""
+    return path
+
+
+def _browser_cache_path(create=False):
+    """Percorso della cache, o "" se il suo state dir non è disponibile.
 
     Il rifiuto è esplicito: senza una runtime dir valida il caching si
     disattiva e la funzione restituisce "", MAI un percorso relativo. Un
@@ -469,10 +509,39 @@ def _browser_cache_path():
     una scrittura in un posto non scelto da nessuno. I chiamanti trattano ""
     come "disabilitato" (skip), non come "scrivi qui".
     """
+    state = _state_dir(create=create)
+    if not state or not os.path.isabs(state):
+        return ""
+    return os.path.join(state, CACHE_NAME)
+
+
+def _legacy_browser_cache_path():
+    """Vecchio percorso 1.7.2: file a nome fisso nella radice runtime.
+
+    È un nome esatto, non un prefisso: si elimina solo il file che il plugin
+    stesso scriveva. Il purge legacy all'avvio è l'unico consumatore.
+    """
     base = _runtime_dir()
     if not base or not os.path.isabs(base):
         return ""
     return os.path.join(base, CACHE_NAME)
+
+
+def _unlink_owned(path, removed):
+    """Unlink di un file regolare del nostro uid; niente symlink seguiti."""
+    if not path:
+        return
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        return
+    removed.append(os.path.basename(path))
 
 
 def _as_int(value, default=0):
@@ -491,34 +560,49 @@ def _as_float(value, default=-1e9):
     return number if math.isfinite(number) else default
 
 
-def purge_browser_cache():
-    """Cancella lo stato su disco: cache, e i temp file di un run ucciso.
+def purge_browser_cache(legacy_only=False):
+    """Cancella solo artefatti del plugin, e riporta cosa ha trovato.
 
-    Chiamato dal pannello a ogni revoca (pannello chiuso, Group riattivato,
-    sort cambiato, sezione nascosta): il Quickshell non ha un'unlink, quindi
-    la revoca arriva qui come figlio con argv allowlistato — un literal
-    fisso, nessun input dell'utente. Cancella anche i .hw_monitor_cache.*.tmp
-    rimasti da un worker ucciso a metà scrittura: contenrebbero comunque solo
-    `_v`/`_snap`, ma un file orfano in runtime dir è rifiuto, non stato.
+    `legacy_only=True` è la pulizia una-tantum all'avvio: elimina il solo file
+    cache 1.7.2/1.7.3 nella radice della runtime dir (nome esatto, verificato
+    come file regolare del nostro uid). Non tocca la cache corrente, non
+    avvia alcun campionamento e non fa prefix-matching su una radice
+    condivisa.
+
+    La revoca completa (`legacy_only=False`) elimina anche la cache corrente
+    e i .hw_monitor_cache.*.tmp, ma solo dentro lo state dir privato del
+    plugin (verificato 0700): la radice runtime non viene mai scandita per
+    prefisso.
+
+    Ritorna {"purged": bool, "removed": [nomi], "skipped": motivo|""}.
+    Una seconda esecuzione non trova nulla: purged=False, removed=[]. Se non
+    c'è una runtime dir valida si salta con `skipped`, senza degradare alla
+    CWD.
     """
-    path = _browser_cache_path()
-    if path:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+    report = {"purged": False, "removed": [], "skipped": ""}
     base = _runtime_dir()
-    if base:
-        try:
-            for cand in os.listdir(base):
-                if cand.startswith(".hw_monitor_cache.") and cand.endswith(".tmp"):
-                    try:
-                        os.unlink(os.path.join(base, cand))
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return path
+    if not base:
+        report["skipped"] = "runtime-dir-unavailable"
+        return report
+
+    # Vecchio percorso: nome esatto, proprietario verificato.
+    _unlink_owned(_legacy_browser_cache_path(), report["removed"])
+
+    if not legacy_only:
+        state = _state_dir(create=True)
+        if not state:
+            report["skipped"] = "state-dir-unavailable"
+        else:
+            _unlink_owned(os.path.join(state, CACHE_NAME), report["removed"])
+            try:
+                for cand in os.listdir(state):
+                    if cand.startswith(CACHE_TMP_PREFIX) and cand.endswith(CACHE_TMP_SUFFIX):
+                        _unlink_owned(os.path.join(state, cand), report["removed"])
+            except OSError:
+                pass
+
+    report["purged"] = bool(report["removed"])
+    return report
 
 
 def _clean_cache(data):
@@ -590,7 +674,7 @@ def _save_browser_cache(cache):
     run corrente (dedup tra righe) e muoiono con il processo. Il file porta
     solo `_v` e `_snap` — il baseline CPU che rende il poll economico.
     """
-    path = _browser_cache_path()
+    path = _browser_cache_path(create=True)
     if not path:
         return
     pruned = {"_v": CACHE_VERSION}
@@ -602,8 +686,8 @@ def _save_browser_cache(cache):
     tmp_fd = None
     try:
         tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path),
-                                            prefix=".hw_monitor_cache.",
-                                            suffix=".tmp")
+                                            prefix=CACHE_TMP_PREFIX,
+                                            suffix=CACHE_TMP_SUFFIX)
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
             tmp_fd = None
             json.dump(pruned, fh, ensure_ascii=True)
@@ -883,11 +967,15 @@ def enrich_browser_label(pid, comm, cache=None, now=None, deadline=None):
 
 
 def main(argv):
-    # --purge-cache: revoca lato worker. Un link a runtime dir, poi {}. Nessun
-    # altro argomento ha effetto in questa modalità.
+    # --purge-cache: revoca lato worker. Con --legacy elimina solo il vecchio
+    # file 1.7.2 (pulizia una-tantum all'avvio). Nessun altro argomento ha
+    # effetto in questa modalità. L'output riporta l'esito: la seconda
+    # esecuzione trova nulla e lo dice (purged=False).
     if "--purge-cache" in argv:
-        purge_browser_cache()
-        sys.stdout.write("{}\n")
+        report = purge_browser_cache(legacy_only="--legacy" in argv)
+        if report["skipped"]:
+            sys.stderr.write("proc_top: purge skipped: %s\n" % report["skipped"])
+        sys.stdout.write(json.dumps(report, ensure_ascii=True) + "\n")
         return
     top_n = TOP_DEFAULT
     sort = "ram"

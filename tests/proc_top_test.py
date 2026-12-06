@@ -4,6 +4,7 @@ no-label-persistence / purge / run-token guarantees.
 
 Run: python3 tests/proc_top_test.py
 """
+import io
 import json
 import os
 import shutil
@@ -50,6 +51,15 @@ class RuntimeDirFixture(unittest.TestCase):
         shutil.rmtree(self._runtime, ignore_errors=True)
 
     def cache_path(self):
+        # Cache corrente: sottodirectory privata del plugin, non la radice
+        # condivisa della runtime dir. create=True crea la 0700 verificata.
+        path = proc_top._browser_cache_path(create=True)
+        self.assertTrue(path, "fixture runtime dir resolved to no cache path")
+        self.assertTrue(path.startswith(self._runtime + os.sep))
+        return path
+
+    def legacy_cache_path(self):
+        # Vecchio percorso 1.7.2: file a nome fisso nella radice runtime.
         return os.path.join(self._runtime, proc_top.CACHE_NAME)
 
 
@@ -163,11 +173,69 @@ class TestWorkerPersistsNoLabels(RuntimeDirFixture):
         # if the runtime resolution ever degraded to "" (the defect this
         # guards against), the files above would have landed in the CWD and
         # this assertion would name the real location.
-        self.assertEqual(os.path.dirname(path), self._runtime)
+        self.assertEqual(os.path.dirname(path),
+                         os.path.join(self._runtime, proc_top.STATE_DIR_NAME))
         self.addCleanup(proc_top.purge_browser_cache)
         proc_top.purge_browser_cache()
         self.assertFalse(os.path.exists(path), "cache not unlinked")
         self.assertFalse(os.path.exists(tmp), "tmp orphan not swept")
+
+    def test_legacy_only_purge_removes_exact_old_path_and_reports(self):
+        # Startup mode: only the 1.7.2 file in the runtime root is old-path
+        # legacy state. It reports the removal, and the second run reports
+        # that it found nothing.
+        path = self.cache_path()
+        with open(path, "w") as fh:
+            json.dump({"_v": proc_top.CACHE_VERSION}, fh)
+        legacy = self.legacy_cache_path()
+        with open(legacy, "w") as fh:
+            json.dump({"_v": 2,
+                       "6244:6249": {"label": "vivaldi-bin [mail.google.com]",
+                                     "ts": 1, "resolved": True}}, fh)
+        self.addCleanup(proc_top.purge_browser_cache)
+        first = proc_top.purge_browser_cache(legacy_only=True)
+        self.assertTrue(first["purged"], first)
+        self.assertIn(proc_top.CACHE_NAME, first["removed"])
+        self.assertEqual(first["skipped"], "")
+        self.assertFalse(os.path.exists(legacy), "legacy file survived startup purge")
+        self.assertTrue(os.path.exists(path),
+                        "legacy-only purge touched the current cache")
+        second = proc_top.purge_browser_cache(legacy_only=True)
+        self.assertFalse(second["purged"], second)
+        self.assertEqual(second["removed"], [])
+
+    def test_purge_never_prefix_matches_the_shared_runtime_root(self):
+        # A legacy temp orphan sits in the shared runtime root, not in the
+        # plugin's own state dir. The purge must not sweep it by prefix: a
+        # predictable-name match in a shared root is exactly what the fix
+        # forbids. Foreign files elsewhere are untouched too.
+        sibling = tempfile.mkdtemp(prefix="foreign-", dir=os.path.dirname(self._runtime))
+        self.addCleanup(shutil.rmtree, sibling, True)
+        orphan = os.path.join(self._runtime, ".hw_monitor_cache.deadbeef.tmp")
+        with open(orphan, "w") as fh:
+            fh.write("{}")
+        foreign = os.path.join(sibling, proc_top.CACHE_NAME)
+        with open(foreign, "w") as fh:
+            json.dump({"6244:6249": {"label": "foreign [not.ours]"}}, fh)
+        self.addCleanup(proc_top.purge_browser_cache)
+        proc_top.purge_browser_cache()
+        self.assertTrue(os.path.exists(orphan),
+                        "purge swept a shared-root file by prefix")
+        self.assertTrue(os.path.exists(foreign),
+                        "purge touched a cache outside the plugin state dir")
+
+    def test_purge_without_runtime_dir_skips_and_writes_no_cwd(self):
+        cwd_before = sorted(os.listdir(os.getcwd()))
+        with unittest.mock.patch("proc_top._runtime_dir", return_value=""):
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                 unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                proc_top.main([proc_top.__file__, "--purge-cache", "--legacy"])
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["purged"])
+        self.assertEqual(report["skipped"], "runtime-dir-unavailable")
+        self.assertIn("purge skipped: runtime-dir-unavailable", err.getvalue())
+        self.assertEqual(sorted(os.listdir(os.getcwd())), cwd_before,
+                         "purge fell back to the CWD without a runtime dir")
 
 
 class TestRunToken(RuntimeDirFixture):

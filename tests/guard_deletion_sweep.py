@@ -18,6 +18,8 @@ show the matching regression test (tests/service_cancel_test.py) fails there:
   guard 5  revocation clears the model and unlinks the cache
            (_clearRecoveredProcState / _purgeBrowserCache)
            -> test_revocation_clears_model_and_purges_cache
+  guard 7  startup runs the legacy-only purge (Component.onCompleted)
+           -> test_startup_purge_removes_legacy_label_with_sampling_disabled
 
 Harness errors are never passes: a deleted guard whose test then SKIPS, does
 not run, or runs a wrong number of tests fails the sweep. Each scenario test
@@ -44,6 +46,10 @@ SCENARIO_TESTS = [
     "test_revocation_clears_model_and_purges_cache",
     "test_group_off_mid_sample_discards_late_grouped_result",
     "test_fresh_sample_after_close_is_accepted",
+    "test_startup_purge_removes_legacy_label_with_sampling_disabled",
+    "test_startup_purge_is_idempotent",
+    "test_foreign_cache_file_is_not_touched",
+    "test_purge_runs_with_group_off_and_panel_closed",
 ]
 
 # (name, file, regex deleted, expected failing test, description)
@@ -95,6 +101,16 @@ GUARDS = [
         "test_revocation_clears_model_and_purges_cache",
         "revocation clears the model and unlinks the cache",
     ),
+    (
+        "guard-7-startup-legacy-purge",
+        "Service.qml",
+        # The startup call only: _purgeLegacyCacheOnce's definition stays, so
+        # the mutated file still loads and the absence of the purge is what
+        # the test observes.
+        r"\n    _purgeLegacyCacheOnce\(\)",
+        "test_startup_purge_removes_legacy_label_with_sampling_disabled",
+        "startup purges the legacy 1.7.2 label file without sampling",
+    ),
 ]
 
 # Guard 4 is restored, not deleted outright: replacing the prune block with the
@@ -126,6 +142,10 @@ TEST_MODULES = {
     "test_revocation_clears_model_and_purges_cache": "service_cancel_test.TestLateSampleDiscarded",
     "test_group_off_mid_sample_discards_late_grouped_result": "service_cancel_test.TestLateSampleDiscarded",
     "test_fresh_sample_after_close_is_accepted": "service_cancel_test.TestLateSampleDiscarded",
+    "test_startup_purge_removes_legacy_label_with_sampling_disabled": "startup_purge_test.TestStartupLegacyPurge",
+    "test_startup_purge_is_idempotent": "startup_purge_test.TestStartupLegacyPurge",
+    "test_foreign_cache_file_is_not_touched": "startup_purge_test.TestStartupLegacyPurge",
+    "test_purge_runs_with_group_off_and_panel_closed": "startup_purge_test.TestStartupLegacyPurge",
     "test_ungrouped_run_leaves_no_label_entries": "proc_top_test.TestWorkerPersistsNoLabels",
     "test_grouped_run_leaves_no_label_entries": "proc_top_test.TestWorkerPersistsNoLabels",
     "test_legacy_cache_with_labels_is_sanitized_on_load": "proc_top_test.TestWorkerPersistsNoLabels",
