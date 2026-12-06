@@ -9,16 +9,22 @@ not reproducible from the repo.
 Run: python3 tests/run_all.py            (quiet: one line per file + totals)
      python3 tests/run_all.py -v         (unittest's own verbose output)
 
-The suite:
-  tests/hw_probe_test.py        1 test   — hw-probe bounds its nvidia-smi child
-  tests/proc_top_test.py        7 tests  — worker bounds + no-label persistence
-  tests/service_cancel_test.py  6 tests  — headless-Quickshell cancellation
-                                           scenarios ((a) close, (b) Group-on,
-                                           (c) fresh-after-close, (d) Group-off
-                                           bump-only, (e) after-output,
-                                           (f) clear-and-purge)
-  tests/model_test.js           node     — Model.js parsing/formatting
-  tests/guard_deletion_sweep.py sweep    — every guard is load-bearing
+The suite (test counts are measured live, not hardcoded — the docstring
+below is the map of what is covered, and the runner prints the actual count
+per file on every invocation):
+
+  tests/hw_probe_test.py          — hw-probe bounds its nvidia-smi child
+  tests/proc_top_test.py          — worker bounds; no-label persistence; the
+                                    runtime-dir refusal (unset/empty/relative
+                                    XDG_RUNTIME_DIR -> disabled, never the
+                                    CWD); the per-run token round-trip
+  tests/service_cancel_test.py    — headless-Quickshell cancellation
+                                    scenarios ((a) close, (b) Group-on,
+                                    (c) fresh-after-close, (d) Group-off
+                                    bump-only, (e) after-output,
+                                    (f) clear-and-purge)
+  tests/model_test.js             — Model.js parsing/formatting
+  tests/guard_deletion_sweep.py   — sweep: every guard is load-bearing
 
 Exits non-zero on any failure, error, or skip.
 """

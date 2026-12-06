@@ -431,12 +431,14 @@ IGNORE_BROWSER_SUFFIXES = (
 
 
 def _runtime_dir():
-    """Directory di stato: solo la runtime dir dell'utente, mai /tmp.
+    """Directory di stato: solo la runtime dir dell'utente, mai /tmp, mai "".
 
     /tmp è scrivibile da chiunque: un nome prevedibile lì è una primitiva di
     sovrascrittura file via symlink (il temp file veniva aperto seguendo i
-    link). Senza una runtime dir nostra il caching si disattiva — nessun
-    degrado funzionale, solo un poll più lento.
+    link). Restituisce una directory ASSOLUTA e validata, o "": il chiamante
+    disattiva il caching, senza mai degradare a un percorso relativo (che
+    sarebbe la directory corrente del processo — una destinazione scelta da
+    chi ha avviato la shell, non da noi).
     """
     uid = os.getuid()
     for cand in (os.environ.get("XDG_RUNTIME_DIR"), "/run/user/%d" % uid):
@@ -458,8 +460,19 @@ def _runtime_dir():
 
 
 def _browser_cache_path():
+    """Percorso della cache, o "" se non c'è una runtime dir sicura.
+
+    Il rifiuto è esplicito: senza una runtime dir valida il caching si
+    disattiva e la funzione restituisce "", MAI un percorso relativo. Un
+    os.path.join("", name) finirebbe nella directory corrente del processo —
+    per la shell è ovunque l'utente l'abbia avviata, e un file di stato lì è
+    una scrittura in un posto non scelto da nessuno. I chiamanti trattano ""
+    come "disabilitato" (skip), non come "scrivi qui".
+    """
     base = _runtime_dir()
-    return os.path.join(base, CACHE_NAME) if base else ""
+    if not base or not os.path.isabs(base):
+        return ""
+    return os.path.join(base, CACHE_NAME)
 
 
 def _as_int(value, default=0):

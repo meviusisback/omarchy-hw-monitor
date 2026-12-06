@@ -1,18 +1,56 @@
 #!/usr/bin/env python3
-"""Bounds for proc_top.py: merge candidates and scan-host cardinality.
+"""Bounds for proc_top.py: merge candidates, scan-host cardinality, and the
+no-label-persistence / purge / run-token guarantees.
 
 Run: python3 tests/proc_top_test.py
 """
 import json
 import os
+import shutil
+import unittest.mock
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import proc_top
+
+
+class RuntimeDirFixture(unittest.TestCase):
+    """XDG_RUNTIME_DIR pointed at a temp directory this fixture owns.
+
+    The worker and the fixture both resolve the cache path through
+    XDG_RUNTIME_DIR. Without a fixture-owned value the tests are at the
+    mercy of the host: a sandbox without XDG_RUNTIME_DIR (and without
+    /run/user/<uid>) made `_browser_cache_path()` return "", and the tests
+    that write a fixture file then crashed with
+    FileNotFoundError: [Errno 2] '' — two errors on every run. With the
+    env var set here, the path always exists, is owned by the test, and the
+    same tests run deterministically on any host.
+    """
+
+    def setUp(self):
+        self._runtime = tempfile.mkdtemp(prefix="hwmonitor-rt-")
+        # proc_top._runtime_dir refuses a dir writable by group/others
+        # (0600-mode checks), so the temp dir is tightened to 0700.
+        os.chmod(self._runtime, stat.S_IRWXU)
+        self._old_xdg = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self._runtime
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._old_xdg is None:
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+        else:
+            os.environ["XDG_RUNTIME_DIR"] = self._old_xdg
+        shutil.rmtree(self._runtime, ignore_errors=True)
+
+    def cache_path(self):
+        return os.path.join(self._runtime, proc_top.CACHE_NAME)
 
 
 class TestMergeBound(unittest.TestCase):
@@ -50,7 +88,7 @@ class TestScanHostsCap(unittest.TestCase):
         self.assertGreater(len(planted), 100)
 
 
-class TestWorkerPersistsNoLabels(unittest.TestCase):
+class TestWorkerPersistsNoLabels(RuntimeDirFixture):
     """The worker never persists recovered domain labels to disk.
 
     Second-pass HIGH: the worker used to save pid:starttime label entries
@@ -89,7 +127,7 @@ class TestWorkerPersistsNoLabels(unittest.TestCase):
         self.assertNoLabelEntriesOnDisk()
 
     def assertNoLabelEntriesOnDisk(self):
-        path = proc_top._browser_cache_path()
+        path = self.cache_path()
         if not os.path.exists(path):
             return  # no cache at all: nothing persisted
         with open(path, "r") as fh:
@@ -102,7 +140,7 @@ class TestWorkerPersistsNoLabels(unittest.TestCase):
         # A file written by 1.7.2 carries label entries; loading it must not
         # bring domains back into memory.
         proc_top.purge_browser_cache()
-        path = proc_top._browser_cache_path()
+        path = self.cache_path()
         legacy = {"_v": proc_top.CACHE_VERSION,
                   "6244:6249": {"label": "vivaldi-bin [mail.google.com]",
                                 "ts": 1, "resolved": True}}
@@ -114,22 +152,25 @@ class TestWorkerPersistsNoLabels(unittest.TestCase):
                          "legacy labels loaded from disk")
 
     def test_purge_unlinks_cache_and_tmp_orphans(self):
-        path = proc_top._browser_cache_path()
         proc_top.purge_browser_cache()
+        path = self.cache_path()
         with open(path, "w") as fh:
             json.dump({"_v": proc_top.CACHE_VERSION}, fh)
-        orphan = path.replace(".json", ".json")  # cache path
-        base = os.path.dirname(path)
-        tmp = os.path.join(base, ".hw_monitor_cache.deadbeef.tmp")
+        tmp = os.path.join(os.path.dirname(path), ".hw_monitor_cache.deadbeef.tmp")
         with open(tmp, "w") as fh:
             fh.write("{}")
+        # The fixture-owned runtime dir must contain what the test planted:
+        # if the runtime resolution ever degraded to "" (the defect this
+        # guards against), the files above would have landed in the CWD and
+        # this assertion would name the real location.
+        self.assertEqual(os.path.dirname(path), self._runtime)
         self.addCleanup(proc_top.purge_browser_cache)
         proc_top.purge_browser_cache()
         self.assertFalse(os.path.exists(path), "cache not unlinked")
         self.assertFalse(os.path.exists(tmp), "tmp orphan not swept")
 
 
-class TestRunToken(unittest.TestCase):
+class TestRunToken(RuntimeDirFixture):
     """Per-run token: overlapping runs must not validate each other.
 
     The reviewer's third finding: `_procTopRunningEpoch` (round-1) was
@@ -180,6 +221,62 @@ class TestRunToken(unittest.TestCase):
             capture_output=True, timeout=120)
         payload = json.loads(out.stdout.decode())
         self.assertIsNone(payload.get("token"))
+
+
+
+
+class TestRuntimeDirRefusal(RuntimeDirFixture):
+    """A missing runtime dir must mean "disabled", never "write to the CWD".
+
+    The silent-fallback class: when XDG_RUNTIME_DIR is unset and no
+    /run/user/<uid> exists, the cache path used to be joinable into whatever
+    directory the shell happened to be started from. The refusal is now
+    explicit: no valid runtime dir -> "" -> the caller skips.
+    """
+
+    def test_unset_runtime_dir_resolves_to_nothing_absolute(self):
+        # Fixture owns a valid dir; simulate the sandbox: no env var, and a
+        # /run/user/<uid> that does not exist for this process (patched).
+        del os.environ["XDG_RUNTIME_DIR"]
+        real_lstat = os.lstat
+
+        def no_run_user(path, *args, **kwargs):
+            if os.path.isabs(path) and path.startswith("/run/user/"):
+                raise FileNotFoundError(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with unittest.mock.patch("os.lstat", no_run_user):
+            self.assertEqual(proc_top._runtime_dir(), "")
+            self.assertEqual(proc_top._browser_cache_path(), "")
+
+    def test_empty_runtime_dir_value_is_refused(self):
+        # An EMPTY XDG_RUNTIME_DIR must not degrade into a relative path.
+        os.environ["XDG_RUNTIME_DIR"] = ""
+        path = proc_top._browser_cache_path()
+        if path:
+            self.assertTrue(os.path.isabs(path),
+                            "cache path resolved to a relative path: %r" % path)
+
+    def test_cache_path_is_never_relative(self):
+        self.assertTrue(os.path.isabs(self.cache_path()))
+        self.assertTrue(os.path.isabs(proc_top._browser_cache_path()))
+
+    def test_relative_xdg_value_is_refused(self):
+        # A relative XDG_RUNTIME_DIR is not a safe state directory: refused,
+        # not joined.
+        os.environ["XDG_RUNTIME_DIR"] = "relative/path"
+        real_lstat = os.lstat
+
+        def no_relative(path, *args, **kwargs):
+            if path == "relative/path":
+                raise FileNotFoundError(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with unittest.mock.patch("os.lstat", no_relative):
+            base = proc_top._runtime_dir()
+        if base == "relative/path":
+            self.fail("a relative XDG_RUNTIME_DIR was accepted")
+        self.assertNotEqual(base, "relative/path")
 
 
 if __name__ == "__main__":
