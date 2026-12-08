@@ -58,6 +58,10 @@ KeyboardPanel {
   // dimmed, so it reads apart from the accent-coloured CPU share on any theme.
   readonly property color gpuShareColor: Qt.darker(baseColor, 1.2)
   readonly property bool ramShared: hw.ramView ? hw.ramView.shared : false
+  // Displayed used/CPU/GPU strings; in shared mode they always add up exactly.
+  readonly property var ramSplit: hw.ramView
+    ? Model.splitForDisplay(Model.gibFromKib(hw.ramView.usedKib), Model.gibFromKib(hw.ramView.gpuKib)) : null
+  readonly property string ramUsedText: ramSplit ? (ramShared ? ramSplit.used : Model.formatGib(Model.gibFromKib(hw.ramView.usedKib))) : "–"
 
   function warm(from, amount) {
     if (!(amount > 0)) return from
@@ -572,7 +576,7 @@ KeyboardPanel {
             width: parent.width
             title: "RAM"
             valueText: hw.ramView ? Math.round(hw.ramView.percent) + "%" : "–"
-            subText: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + "/" + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G") : ""
+            subText: hw.ramView ? (root.ramUsedText + "/" + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G") : ""
             subTextColor: root.dimColor
             ratio: hw.ramView ? (root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib : 0
             secondRatio: hw.ramView && root.ramShared ? hw.ramView.gpuKib / hw.ramView.totalKib : 0
@@ -594,7 +598,7 @@ KeyboardPanel {
               Rectangle { width: Style.space(6); height: width; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: Commons.Color.accent }
               Text {
                 textFormat: Text.PlainText
-                text: "CPU " + (hw.ramView ? Model.formatGib(Model.gibFromKib(hw.ramView.cpuKib)) : "–") + "G"
+                text: "CPU " + (root.ramSplit ? root.ramSplit.cpu : "–") + "G"
                 color: root.dimColor
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -606,7 +610,7 @@ KeyboardPanel {
               Rectangle { width: Style.space(6); height: width; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: root.gpuShareColor }
               Text {
                 textFormat: Text.PlainText
-                text: "GPU " + (hw.ramView ? Model.formatGib(Model.gibFromKib(hw.ramView.gpuKib)) : "–") + "G"
+                text: "GPU " + (root.ramSplit ? root.ramSplit.gpu : "–") + "G"
                 color: root.dimColor
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -947,7 +951,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G (" + Math.round(hw.ramView.percent) + "%)") : "–"
+                  text: hw.ramView ? (root.ramUsedText + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G (" + Math.round(hw.ramView.percent) + "%)") : "–"
                   color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1001,7 +1005,7 @@ KeyboardPanel {
                 InfoPair {
                   visible: root.ramShared
                   label: "GPU (shared)"
-                  value: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.gpuKib)) + "G") : "–"
+                  value: root.ramSplit ? (root.ramSplit.gpu + "G") : "–"
                 }
                 InfoPair {
                   label: "Page Cache"

@@ -410,6 +410,23 @@ function formatGib(gib) {
   return String(Math.round(gib))
 }
 
+// Split RAM used into CPU and GPU shares that always add up. One precision for
+// all three, chosen from used (tenths below 10 GiB, whole GiB otherwise); used
+// and GPU are rounded in integer units of that precision and CPU is the
+// difference, so displayed cpu + gpu === displayed used exactly. GPU is clamped
+// to used so CPU never goes negative.
+function splitForDisplay(usedGib, gpuGib) {
+  if (!isFinite(usedGib) || usedGib < 0) return { used: "–", cpu: "–", gpu: "–" }
+  var tenths = usedGib < 10
+  var scale = tenths ? 10 : 1
+  var u = Math.round(usedGib * scale)
+  var g = isFinite(gpuGib) ? Math.min(u, Math.max(0, Math.round(gpuGib * scale))) : 0
+  function fmt(n) {
+    return tenths ? Math.floor(n / 10) + "." + (n % 10) : String(n)
+  }
+  return { used: fmt(u), cpu: fmt(u - g), gpu: fmt(g) }
+}
+
 // One decimal always, for the label mode where the figure is the whole point
 // and the column is wide enough to carry it.
 function formatGibPrecise(gib) {

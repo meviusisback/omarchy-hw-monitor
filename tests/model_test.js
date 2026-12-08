@@ -142,3 +142,42 @@ assert.equal(discrete.totalKib, aptMem.totalKib)
 assert.equal(discrete.usedKib, aptMem.usedKib)
 assert.equal(discrete.percent, aptMem.percent)
 assert.equal(ramBreakdown(null, 0, 0, 0, true), null)
+
+// splitForDisplay: displayed CPU + GPU always equal displayed used, exactly.
+{
+  const num = (t) => parseFloat(t)
+  let n = 0
+  const check = (used, gpu) => {
+    n++
+    const r = splitForDisplay(used, gpu)
+    const tenths = used < 10
+    const step = tenths ? 0.1 : 1
+    const scale = tenths ? 10 : 1
+    assert.equal(Math.round(num(r.cpu) * scale) + Math.round(num(r.gpu) * scale), Math.round(num(r.used) * scale), `${used}/${gpu}`)
+    const g = Math.min(used, gpu)
+    assert.ok(Math.abs(num(r.used) - used) <= step / 2 + 1e-9, `used ${used}`)
+    assert.ok(Math.abs(num(r.gpu) - g) <= step + 1e-9, `gpu ${used}/${gpu}`)
+    assert.ok(Math.abs(num(r.cpu) - (used - g)) <= step + 1e-9, `cpu ${used}/${gpu}`)
+    assert.ok(num(r.cpu) >= 0 && num(r.gpu) >= 0)
+    assert.equal(r.cpu.includes("."), tenths)
+    assert.equal(r.gpu.includes("."), tenths)
+    assert.equal(r.used.includes("."), tenths)
+  }
+  // used 0..128G in 0.01G steps; GPU every 0.01G up to 12G, then every 0.37G, always through used+0.5G
+  for (let u = 0; u <= 12800; u++) {
+    const gStep = u <= 1300 ? 1 : 37
+    for (let g = 0; g <= u + 50; g += gStep) check(u / 100, g / 100)
+    check(u / 100, u / 100)
+  }
+  // full 0.01G resolution for GPU over the whole 0..128G range for a spread of used values
+  for (let u = 0; u <= 12800; u += 97) for (let g = 0; g <= 12800; g++) check(u / 100, g / 100)
+  console.log("splitForDisplay sweep cases:", n)
+  assert.ok(n > 1000000)
+  assert.deepEqual(splitForDisplay(9.6, 4.6), { used: "9.6", cpu: "5.0", gpu: "4.6" })
+  assert.deepEqual(splitForDisplay(55, 30.4), { used: "55", cpu: "25", gpu: "30" })
+  assert.deepEqual(splitForDisplay(55.4, 30.5), { used: "55", cpu: "24", gpu: "31" })
+  assert.deepEqual(splitForDisplay(9.96, 4.04), { used: "10.0", cpu: "6.0", gpu: "4.0" })
+  assert.deepEqual(splitForDisplay(20, 30), { used: "20", cpu: "0", gpu: "20" })
+  assert.deepEqual(splitForDisplay(0, 0), { used: "0.0", cpu: "0.0", gpu: "0.0" })
+  assert.deepEqual(splitForDisplay(12, 0), { used: "12", cpu: "12", gpu: "0" })
+}
