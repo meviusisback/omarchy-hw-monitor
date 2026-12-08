@@ -109,7 +109,7 @@ function parseProbe(raw) {
     var rawGpus = parsed.gpus instanceof Array ? parsed.gpus : []
     var PATH_KEYS = ["busyPath", "vramUsedPath", "vramTotalPath", "tempPath",
                      "powerPath", "fanPath", "clockPath", "idlePath",
-                     "clockMhzPath", "pmStatusPath"]
+                     "clockMhzPath", "pmStatusPath", "gttUsedPath", "gttTotalPath"]
     for (var i = 0; i < rawGpus.length; i++) {
       var g = rawGpus[i]
       if (!g || typeof g !== "object") continue

@@ -31,6 +31,17 @@ const parsed = parseProbe(JSON.stringify({
 }))
 assert.equal(parsed.gpus[0].connectedOutputs, 3)
 
+// Shared-memory (GTT) paths from hw-probe must survive parseProbe's allow-list.
+const apu = parseProbe(JSON.stringify({
+  cpu: {},
+  gpus: [{ kind: "amdgpu", card: "card1",
+           vramTotalPath: "/sys/class/drm/card1/device/mem_info_vram_total",
+           gttUsedPath: "/sys/class/drm/card1/device/mem_info_gtt_used",
+           gttTotalPath: "/sys/class/drm/card1/device/mem_info_gtt_total" }]
+}))
+assert.equal(apu.gpus[0].gttUsedPath, "/sys/class/drm/card1/device/mem_info_gtt_used")
+assert.equal(apu.gpus[0].gttTotalPath, "/sys/class/drm/card1/device/mem_info_gtt_total")
+
 const nvidia0 = { kind: "nvidia", card: "card1", index: 0, connectedOutputs: 3 }
 const nvidia1 = { kind: "nvidia", card: "card2", index: 1, connectedOutputs: 1 }
 assert.equal(pickGpu([nvidia0, nvidia1], "busiest", 1), nvidia1)
