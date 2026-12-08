@@ -207,3 +207,128 @@ assert.equal(ramBreakdown(null, 0, 0, 0, 0, true), null)
   assert.deepEqual(splitForDisplay(0, 0), { used: "0.0", cpu: "0.0", gpu: "0.0" })
   assert.deepEqual(splitForDisplay(12, 0), { used: "12", cpu: "12", gpu: "0" })
 }
+
+// ---------------------------------------------------------------- legibility
+// The hot end of a severity ramp is measured on the surface it is painted on.
+// frost is the reported case: the theme's own urgent against the wallpaper its
+// clear bar shows, and against its own dark bar.
+{
+  const rgb = (hex) => ({
+    r: parseInt(hex.slice(1, 3), 16) / 255,
+    g: parseInt(hex.slice(3, 5), 16) / 255,
+    b: parseInt(hex.slice(5, 7), 16) / 255,
+    a: 1
+  })
+
+  assert.equal(Math.round(contrastRatio(rgb("#000000"), rgb("#ffffff"))), 21)
+  assert.equal(contrastRatio(rgb("#8a9bab"), rgb("#8a9bab")), 1)
+
+  const frostInk = rgb("#0a0f1c")       // barForeground on frost's clear bar
+  const frostText = rgb("#d4d5d9")      // frost foreground: its opaque bar ink
+  const frostUrgent = rgb("#869aac")    // bar.urgent -> frost red
+  const frostBar = rgb("#0a0f1c")       // frost's opaque bar surface
+  const frostPaper = rgb("#8a9bab")     // backgrounds/3.jpg, the reported surface
+
+  // The defect: the hot end lands on the surface it is drawn on.
+  assert.ok(contrastRatio(frostUrgent, frostPaper) < 1.1)
+  // ... while the same colour reads perfectly on the theme's own dark bar,
+  // which is why it went unnoticed.
+  assert.ok(contrastRatio(frostUrgent, frostBar) > 6)
+
+  // An opaque surface: left alone where it reads, derived only where it does not.
+  assert.equal(legibleHot(frostUrgent, frostText, frostBar, 3), frostUrgent)
+  const onPaper = legibleHot(frostUrgent, frostInk, frostPaper, 3)
+  assert.ok(contrastRatio(onPaper, frostPaper) >= 3)
+  // Only as far as it must: the previous step is still short of the floor.
+  assert.ok(contrastRatio(legibleHot(frostUrgent, frostInk, frostPaper, 3.0001), frostPaper) >= 3)
+  assert.ok(contrastRatio(mixColor(frostUrgent, frostInk, 0.01), frostPaper) < 3)
+
+  // A clear bar's surface cannot be read, so the hot end keeps the ink's side of
+  // the scale: no closer to the paper than the ink, hence no less legible.
+  const anchored = onInkSide(frostUrgent, frostInk, true)
+  assert.ok(luminance(anchored) <= luminance(frostInk) + 1e-9)
+  assert.ok(contrastRatio(anchored, frostPaper) >= contrastRatio(frostInk, frostPaper) - 0.01)
+  // A hot end already on the ink's side of the scale is never touched: it comes
+  // back as the very object it was given.
+  const white = rgb("#ffffff")
+  const nearBlack = rgb("#02040a")
+  assert.equal(onInkSide(white, frostText, false), white)
+  assert.equal(onInkSide(nearBlack, frostInk, true), nearBlack)
+  // A hot end on the paper's side is lifted to the ink's luminance, which is
+  // the only floor an unreadable surface offers.
+  assert.ok(luminance(onInkSide(frostUrgent, frostText, false)) >= luminance(frostText) - 1e-9)
+
+  // The shell hands back the theme's own text colour when it paired that ink
+  // with the theme background; any other ink was adapted to the wallpaper.
+  assert.equal(sameColor(rgb("#0a0f1c"), rgb("#0a0f1c")), true)
+  assert.equal(sameColor(rgb("#0a0f1c"), rgb("#0a0f1d")), false)
+  assert.equal(sameColor(rgb("#0a0f1c"), null), false)
+
+  // The same sweep over every surface the plugin can paint on, once per leg and
+  // each with its own literal, so neither leg can be lowered into the other.
+  for (const paper of [frostBar, frostPaper, rgb("#ffffff"), rgb("#eff1f5")]) {
+    const ink = luminance(paper) > 0.18 ? frostInk : frostText
+    const textHot = legibleHot(frostUrgent, ink, paper, 4.5)
+    for (let i = 0; i <= 20; i++) {
+      const step = mixColor(ink, textHot, i / 20)
+      assert.ok(contrastRatio(step, paper) >= 4.5,
+        `TEXT leg on ${JSON.stringify(paper)}: step ${i / 20} is ${contrastRatio(step, paper).toFixed(2)}:1, below 4.5`)
+    }
+  }
+  for (const paper of [frostBar, frostPaper, rgb("#ffffff"), rgb("#eff1f5")]) {
+    const ink = luminance(paper) > 0.18 ? frostInk : frostText
+    const markHot = legibleHot(frostUrgent, ink, paper, 3)
+    for (let i = 0; i <= 20; i++) {
+      const step = mixColor(ink, markHot, i / 20)
+      assert.ok(contrastRatio(step, paper) >= 3,
+        `MARK leg on ${JSON.stringify(paper)}: step ${i / 20} is ${contrastRatio(step, paper).toFixed(2)}:1, below 3`)
+    }
+  }
+
+  // No colour is invented: a surface the theme already reads returns the
+  // theme's own urgent unchanged, object and all.
+  assert.equal(legibleHot(frostUrgent, frostInk, frostBar, 1), frostUrgent)
+
+  // The text leg: the figure, its unit, the mode label, the glyph and the rule
+  // that marks critical. Its own assertion, with the literal floor in it, so an
+  // edit that lowers the text end to the gauge end fails here and only here.
+  const textEnd = legibleHot(frostUrgent, frostInk, frostPaper, 4.5)
+  for (let i = 0; i <= 20; i++) {
+    const step = mixColor(frostInk, textEnd, i / 20)
+    assert.ok(contrastRatio(step, frostPaper) >= 4.5,
+      `TEXT leg: step ${i / 20} of the ramp is ${contrastRatio(step, frostPaper).toFixed(2)}:1, below 4.5`)
+  }
+
+  // The mark leg: the gauge fill and its border. Also its own assertion.
+  const markEnd = legibleHot(frostUrgent, frostInk, frostPaper, 3)
+  for (let i = 0; i <= 20; i++) {
+    const step = mixColor(frostInk, markEnd, i / 20)
+    assert.ok(contrastRatio(step, frostPaper) >= 3,
+      `MARK leg: step ${i / 20} of the ramp is ${contrastRatio(step, frostPaper).toFixed(2)}:1, below 3`)
+  }
+
+  // The two ends differ on purpose: the text end sits closer to the ink.
+  assert.ok(luminance(textEnd) < luminance(markEnd),
+    "the text end must be darker than the gauge end, not the same colour")
+  // A surface whose own ink cannot reach the floor stops at the ink instead of
+  // inventing a colour, so the caller can see and report the ceiling.
+  assert.equal(legibleHot(frostUrgent, frostUrgent, frostPaper, 4.5), frostUrgent)
+
+  // A panel's ink is chosen for the panel card, not for the bar it hangs off: a
+  // theme that inks a light bar dark must not black out the panel too.
+  const frostCard = rgb("#0a0f1c")
+  assert.equal(bestInk([frostInk, frostText], frostCard), frostText)
+  assert.equal(bestInk([frostInk, frostText, null], frostCard), frostText)
+  assert.equal(bestInk([frostText, frostInk], frostCard), frostText)
+  // On a light card the dark ink wins, whichever order it is offered in.
+  const lightCard = rgb("#eff1f5")
+  assert.equal(bestInk([frostText, frostInk], lightCard), frostInk)
+  assert.equal(bestInk([], lightCard), null)
+  assert.equal(bestInk(null, lightCard), null)
+
+  // Degenerate input cannot throw or return an unreadable colour.
+  assert.equal(Number.isFinite(contrastRatio(null, frostPaper)), true)
+  assert.equal(Number.isFinite(legibleHot(frostUrgent, frostInk, frostPaper, NaN).r), true)
+  assert.equal(mixColor(frostUrgent, frostInk, NaN).r, frostUrgent.r)
+  assert.equal(Number.isFinite(onInkSide(frostUrgent, frostInk, true).r), true)
+}

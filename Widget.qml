@@ -151,28 +151,87 @@ Panel {
   // ------------------------------------------------------------------ color
 
   readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
-  readonly property color hot: bar ? bar.urgent : Commons.Color.urgent
-  readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  function warm(from, amount) {
+  // Where these marks are painted. An opaque bar paints `background`. A clear
+  // one paints the wallpaper, which QML cannot read — but the ink it was handed
+  // says which case that is: the theme's own bar text means the theme paired
+  // that ink with its background (a glassy bar, or the mist the shell draws when
+  // the wallpaper cannot hold contrast), so the background is the surface and it
+  // can be measured. Any other ink was adapted to the wallpaper itself, and then
+  // no surface colour exists to measure against.
+  readonly property bool inkIsTheme: !!bar && Model.sameColor(bar.barForeground, Commons.Color.bar.text)
+  readonly property bool surfaceKnown: !bar || bar.transparent === false || inkIsTheme
+  readonly property color surface: bar && bar.transparent === false ? bar.background : Commons.Color.background
+
+  // A clear bar's ink is the shell's choice between the theme's background and
+  // its foreground (omarchy-bar-text-color). The one it did not pick is the
+  // side the wallpaper is on.
+  readonly property bool paperIsLight: Model.contrastRatio(base, Commons.Color.background)
+    < Model.contrastRatio(base, Commons.Color.foreground)
+
+  // Two floors, because two things climb the same ramp. Everything a person
+  // reads — the figure and its unit, the temperature figure, the mode label, the
+  // glyph next to them and the rule that marks critical — is text here: it
+  // carries a state only if it reads, so 4.5:1 (WCAG AA body text). The gauge is
+  // the one graphical mark, so its fill and border get 3:1 (WCAG AA non-text
+  // contrast). One floor for both would either leave the figure at 3:1 or drag
+  // the gauge up to 4.5 with it; they are allowed to end on different steps, and
+  // the figure is the one that must stay readable.
+  readonly property real textFloor: 4.5
+  readonly property real markFloor: 3
+
+  // The warm end of a severity blend. The theme's urgent is chosen against the
+  // theme background, not against the surface above, so it can land on the
+  // surface it is drawn on: on frost #869aac over #8a9bab is 1.02:1, invisible
+  // at the exact moment the reading turns critical. Measured here, per surface
+  // and at runtime, and pulled toward the ink until it clears `floor`. On a
+  // surface that cannot be read, the ink's own luminance is the floor instead:
+  // equal luminance is equal contrast on whatever colour is behind the bar.
+  function hotEnd(floor) {
+    var urgent = bar ? bar.urgent : Commons.Color.urgent
+    var ink = surfaceKnown
+      ? Model.legibleHot(urgent, base, surface, floor)
+      : Model.onInkSide(urgent, base, paperIsLight)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
+
+  // The end the figures warm to, and the end the gauges and glyphs warm to.
+  readonly property color hot: hotEnd(textFloor)
+  readonly property color hotMark: hotEnd(markFloor)
+
+  // The mode label and every other dimmed text: dimmed from the ink, but never
+  // below the text floor on the surface it is painted on.
+  readonly property color dim: {
+    var wanted = Qt.darker(base, 1.45)
+    var ink = surfaceKnown
+      ? Model.legibleHot(wanted, base, surface, textFloor)
+      : Model.onInkSide(wanted, base, paperIsLight)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
+
+  function rampColor(from, to, amount) {
     if (!(amount > 0)) return from
     var t = Math.min(1, amount)
-    return Qt.rgba(from.r + (hot.r - from.r) * t,
-                   from.g + (hot.g - from.g) * t,
-                   from.b + (hot.b - from.b) * t,
+    return Qt.rgba(from.r + (to.r - from.r) * t,
+                   from.g + (to.g - from.g) * t,
+                   from.b + (to.b - from.b) * t,
                    from.a)
   }
 
-  function tempColor(tempC) {
+  // Text warms to the text floor; glyphs, gauges and their borders to the mark
+  // floor. Same ramp, two ends.
+  function warm(from, amount) { return rampColor(from, hot, amount) }
+  function warmMark(from, amount) { return rampColor(from, hotMark, amount) }
+
+  function tempRamp(tempC, to) {
     if (!isFinite(tempC) || tempC <= 0) return dim
     if (tempC < 50) return dim
     var t = Math.min(1, Math.max(0, (tempC - 50) / Math.max(1, criticalTempC - 50)))
-    return Qt.rgba(base.r + (hot.r - base.r) * t,
-                   base.g + (hot.g - base.g) * t,
-                   base.b + (hot.b - base.b) * t,
-                   base.a)
+    return rampColor(base, to, t)
   }
+  function tempColor(tempC) { return tempRamp(tempC, hot) }
+  function tempMarkColor(tempC) { return tempRamp(tempC, hotMark) }
 
   readonly property int percentSlot: Math.ceil(percentMetrics.advanceWidth)
   readonly property int tempSlot: Math.ceil(tempMetrics.advanceWidth)
@@ -286,7 +345,8 @@ Panel {
         tempC: hw.gpuTempC,
         clock: Model.formatGhzShort(hw.gpuMhz),
         ratio: meterValue >= 0 ? meterValue / 100 : 0,
-        severity: Model.severity(busy, warnPercent, criticalPercent)
+        severity: Model.severity(busy, warnPercent, criticalPercent),
+        critical: busy >= criticalPercent
       }
     }
 
@@ -304,7 +364,8 @@ Panel {
         tempC: hw.cpuTempC,
         clock: Model.formatGhzShort(hw.cpuMhz),
         ratio: hw.cpuPercent >= 0 ? hw.cpuPercent / 100 : 0,
-        severity: Model.severity(hw.cpuPercent, warnPercent, criticalPercent)
+        severity: Model.severity(hw.cpuPercent, warnPercent, criticalPercent),
+        critical: hw.cpuPercent >= criticalPercent
       }
     }
 
@@ -322,7 +383,8 @@ Panel {
         tempC: hw.cpuTempC,
         clock: "",
         ratio: Math.min(1, Math.max(0, (hw.cpuTempC - 30) / Math.max(1, criticalTempC - 30))),
-        severity: Model.severity(hw.cpuTempC, warnTempC, criticalTempC)
+        severity: Model.severity(hw.cpuTempC, warnTempC, criticalTempC),
+        critical: hw.cpuTempC >= criticalTempC
       }
     }
 
@@ -344,7 +406,8 @@ Panel {
         tempC: hw.gpuTempC,
         clock: "",
         ratio: Math.min(1, Math.max(0, (hw.gpuTempC - 30) / Math.max(1, criticalTempC - 30))),
-        severity: Model.severity(hw.gpuTempC, warnTempC, criticalTempC)
+        severity: Model.severity(hw.gpuTempC, warnTempC, criticalTempC),
+        critical: hw.gpuTempC >= criticalTempC
       }
     }
 
@@ -364,7 +427,8 @@ Panel {
         // Same object the panel reads, so the bar's fill and colour cannot
         // disagree with the panel's figure for the same machine.
         ratio: hw.ramView && hw.ramView.percent >= 0 ? hw.ramView.percent / 100 : 0,
-        severity: Model.severity(hw.ramView ? hw.ramView.percent : -1, warnPercent, criticalPercent)
+        severity: Model.severity(hw.ramView ? hw.ramView.percent : -1, warnPercent, criticalPercent),
+        critical: !!hw.ramView && hw.ramView.percent >= criticalPercent
       }
     }
 
@@ -402,7 +466,7 @@ Panel {
       if (cells[i].key === key) return cells[i]
     // A cell just switched off can read once more before its delegate goes.
     return { key: key, label: "", icon: "", iconRotation: 0, value: "", pad: "", slotted: false,
-             temp: "", tempC: -1, clock: "", ratio: 0, severity: 0 }
+             temp: "", tempC: -1, clock: "", ratio: 0, severity: 0, critical: false }
   }
 
   // ---------------------------------------------------------------- tooltip
@@ -641,6 +705,12 @@ Panel {
 
       readonly property bool isTempCell: group.cellData.key === "cpu-temp" || group.cellData.key === "gpu-temp"
 
+      // At or past the critical threshold the colour alone must not be the cue:
+      // the warm end is a colour, and a colour can be lost on a surface the
+      // theme never checked. The rule under the group and the underlined figure
+      // below are shapes, and they survive equal colours.
+      readonly property bool critical: group.cellData.critical === true
+
       TextMetrics {
         id: glyphMetrics
         font.family: root.fontFamily
@@ -657,6 +727,20 @@ Panel {
         visible: !root.labelled
         width: visible ? Math.max(1, Math.ceil(inkWidth)) : 0
         height: root.contentHeight
+
+        // The cue for the modes that show no figure (compact, full without
+        // values): a rule under the glyph, one pixel of shape, no layout shift.
+        Rectangle {
+          visible: group.critical
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: Math.max(1, Math.round(Style.space(1) / 2))
+          radius: height / 2
+          color: group.isTempCell
+            ? root.tempColor(group.cellData.tempC)
+            : root.warm(root.base, group.cellData.severity)
+        }
 
         OpticalGlyph {
           anchors.fill: parent
@@ -692,7 +776,7 @@ Panel {
         bodyWidth: root.gaugeWidth
         bodyHeight: root.gaugeHeight
         ratio: group.cellData.ratio
-        fillColor: group.isTempCell ? root.tempColor(group.cellData.tempC) : root.warm(root.base, group.cellData.severity)
+        fillColor: group.isTempCell ? root.tempMarkColor(group.cellData.tempC) : root.warmMark(root.base, group.cellData.severity)
         trackColor: Qt.rgba(root.base.r, root.base.g, root.base.b, 0.14)
         borderColor: Qt.rgba(root.base.r, root.base.g, root.base.b, 0.4)
         glow: group.cellData.severity >= 1
@@ -731,12 +815,15 @@ Panel {
           id: valueText
           height: root.contentHeight
           text: group.cellData.value
+          // The figure is text carrying the reading: the text floor, not the
+          // mark floor the gauge next to it uses.
           color: group.isTempCell
             ? root.tempColor(group.cellData.tempC)
             : root.warm(root.base, group.cellData.severity)
           font.family: root.fontFamily
           font.pixelSize: root.valueSize
           font.bold: !group.isTempCell
+          font.underline: group.critical
           verticalAlignment: Text.AlignVCenter
           renderType: Text.NativeRendering
           Behavior on color { ColorAnimation { duration: 240 } }
@@ -796,6 +883,7 @@ Panel {
           height: root.contentHeight
           width: Math.max(implicitWidth, root.tempSlot)
           text: group.cellData.temp
+          font.underline: group.cellData.tempC >= root.criticalTempC
           color: root.tempColor(group.cellData.tempC)
           font.family: root.fontFamily
           font.pixelSize: root.valueSize

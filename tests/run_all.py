@@ -30,6 +30,8 @@ per file on every invocation):
                                     idempotent second startup, foreign cache
                                     untouched, Group-off/panel-closed
   tests/model_test.js             — Model.js parsing/formatting
+  tests/floor_split_test.py       — the two contrast floors stay wired apart:
+                                    figure/label/glyph at 4.5:1, gauge at 3:1
   tests/guard_deletion_sweep.py   — sweep: every guard is load-bearing
 
 Exits non-zero on any failure, error, or skip.
@@ -44,7 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 PYTHON_FILES = ["hw_probe_test.py", "proc_top_test.py", "service_cancel_test.py",
-                "startup_purge_test.py"]
+                "startup_purge_test.py", "floor_split_test.py"]
 
 DESCRIPTIONS = {
     "test_close_mid_sample_discards_late_result":

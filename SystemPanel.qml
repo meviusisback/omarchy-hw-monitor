@@ -49,8 +49,32 @@ KeyboardPanel {
     }
   }
 
-  readonly property color baseColor: root.bar ? root.bar.foreground : Commons.Color.foreground
-  readonly property color hotColor: root.bar ? root.bar.urgent : Commons.Color.urgent
+  // The panel paints its own card, so unlike the bar it can measure the surface
+  // its marks sit on. Its ink is the theme's text colour, chosen against that
+  // card by the same theme; its hot end is not — that is the theme's urgent,
+  // chosen against the theme background. Measured here, per surface and at
+  // runtime, and pulled toward the ink until it clears the same floor the bar
+  // uses (WCAG AA for large text and the shapes beside it).
+  readonly property color surfaceColor: Commons.Color.popups.background
+  // Same split as the bar: the figures and labels in the panel are text (4.5:1),
+  // the meter and dial fills are graphical marks (3:1).
+  readonly property real textFloor: 4.5
+  readonly property real markFloor: 3
+  // Not the bar's ink: that one was chosen for the bar's surface. A theme that
+  // paints a light bar hands us a dark ink, and this card is the theme
+  // background, so the bar's ink would vanish into the panel. The bar's ink
+  // still wins whenever it reads here, which is every theme whose bar and card
+  // share a side of the scale.
+  readonly property color baseColor: Model.bestInk(
+    [root.bar ? root.bar.foreground : Commons.Color.foreground,
+     Commons.Color.foreground, Commons.Color.background], surfaceColor)
+  function hotEnd(floor) {
+    var urgent = root.bar ? root.bar.urgent : Commons.Color.urgent
+    var ink = Model.legibleHot(urgent, baseColor, surfaceColor, floor)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
+  readonly property color hotColor: hotEnd(textFloor)
+  readonly property color markColor: hotEnd(markFloor)
   readonly property color dimColor: Qt.darker(baseColor, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
@@ -81,6 +105,15 @@ KeyboardPanel {
                    baseColor.g + (Commons.Color.accent.g - baseColor.g) * t,
                    baseColor.b + (Commons.Color.accent.b - baseColor.b) * t,
                    baseColor.a)
+  }
+
+  function warmMark(from, amount) {
+    if (!(amount > 0)) return from
+    var t = Math.min(1, amount)
+    return Qt.rgba(from.r + (markColor.r - from.r) * t,
+                   from.g + (markColor.g - from.g) * t,
+                   from.b + (markColor.b - from.b) * t,
+                   from.a)
   }
 
   function tempColor(tempC) {
@@ -562,6 +595,7 @@ KeyboardPanel {
             ratio: hw.cpuPercent >= 0 ? hw.cpuPercent / 100 : 0
             baseColor: root.baseColor
             hotColor: root.hotColor
+            arcColor: root.markColor
             accentColor: Commons.Color.accent
             severity: Model.severity(hw.cpuPercent, root.warnPercent, root.criticalPercent)
             fontFamily: root.fontFamily
@@ -583,6 +617,7 @@ KeyboardPanel {
             secondColor: root.gpuShareColor
             baseColor: root.baseColor
             hotColor: root.hotColor
+            arcColor: root.markColor
             accentColor: Commons.Color.accent
             severity: hw.ramView ? Model.severity(hw.ramView.percent, root.warnPercent, root.criticalPercent) : 0
             fontFamily: root.fontFamily
@@ -633,6 +668,7 @@ KeyboardPanel {
             ratio: tempOnly ? Math.min(1, Math.max(0, (hw.gpuTempC - 30) / Math.max(1, root.criticalTempC - 30))) : (hw.hasGpu ? (hw.gpuPercent >= 0 ? hw.gpuPercent / 100 : (hw.gpuVramPercent >= 0 ? hw.gpuVramPercent / 100 : 0)) : 0)
             baseColor: root.baseColor
             hotColor: root.hotColor
+            arcColor: root.markColor
             accentColor: Commons.Color.accent
             severity: tempOnly ? Model.severity(hw.gpuTempC, root.warnTempC, root.criticalTempC) : (hw.hasGpu ? Model.severity(hw.gpuPercent >= 0 ? hw.gpuPercent : hw.gpuVramPercent, root.warnPercent, root.criticalPercent) : 0)
             fontFamily: root.fontFamily
@@ -858,7 +894,7 @@ KeyboardPanel {
                   value: hw.load ? hw.load.one : 0
                   maxVal: parent.maxCores
                   baseColor: root.baseColor
-                  hotColor: root.hotColor
+                  hotColor: root.markColor
                   fontFamily: root.fontFamily
                 }
 
@@ -869,7 +905,7 @@ KeyboardPanel {
                   value: hw.load ? hw.load.five : 0
                   maxVal: parent.maxCores
                   baseColor: root.baseColor
-                  hotColor: root.hotColor
+                  hotColor: root.markColor
                   fontFamily: root.fontFamily
                 }
 
@@ -880,7 +916,7 @@ KeyboardPanel {
                   value: hw.load ? hw.load.fifteen : 0
                   maxVal: parent.maxCores
                   baseColor: root.baseColor
-                  hotColor: root.hotColor
+                  hotColor: root.markColor
                   fontFamily: root.fontFamily
                 }
               }
@@ -976,7 +1012,7 @@ KeyboardPanel {
                   // it is still travelling to, so one tick lays out once
                   // instead of the two segments chasing each other.
                   readonly property real settledWidth: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
-                  color: root.warm(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
+                  color: root.warmMark(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
                   width: settledWidth
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
@@ -1304,7 +1340,7 @@ KeyboardPanel {
                   anchors.top: parent.top
                   anchors.bottom: parent.bottom
                   radius: parent.radius
-                  color: root.warm(root.baseColor, Model.severity(hw.gpuVramPercent, root.warnPercent, root.criticalPercent))
+                  color: root.warmMark(root.baseColor, Model.severity(hw.gpuVramPercent, root.warnPercent, root.criticalPercent))
                   width: hw.gpuVramPercent >= 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * (hw.gpuVramPercent / 100))) : 0
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
@@ -1451,7 +1487,7 @@ KeyboardPanel {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     radius: parent.radius
-                    color: root.warm(root.baseColor, Model.severity(card.vramPct, root.warnPercent, root.criticalPercent))
+                    color: root.warmMark(root.baseColor, Model.severity(card.vramPct, root.warnPercent, root.criticalPercent))
                     width: card.vramPct >= 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * (card.vramPct / 100))) : 0
                     Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                   }

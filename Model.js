@@ -580,3 +580,117 @@ function padLeft(text, width) {
   while (out.length < width) out = " " + out
   return out
 }
+
+// --------------------------------------------------------------- legibility
+//
+// A reading warms from the theme ink toward a hot end as it worsens. Both ends
+// and every step between them are painted on a surface the theme never picked
+// its hot colour against: a clear bar paints the wallpaper, a panel paints its
+// own card. So the hot end is measured on that surface instead of assumed. A
+// mark that lands on its own background is not a subtle warning — it is a
+// missing reading, and it goes missing exactly when it matters.
+
+// WCAG relative luminance of a {r,g,b} colour in 0..1.
+function luminance(color) {
+  if (!color) return 0
+  function linear(value) {
+    var c = Number(value)
+    if (!isFinite(c)) return 0
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+// WCAG contrast ratio of two colours, 1 (identical) to 21 (black on white).
+function contrastRatio(a, b) {
+  var one = luminance(a)
+  var two = luminance(b)
+  return (Math.max(one, two) + 0.05) / (Math.min(one, two) + 0.05)
+}
+
+// The colour `t` of the way from a to b, alpha included. Same shape as
+// Util.mix on the Qt side, so a sampled colour and a computed one agree.
+function mixColor(a, b, t) {
+  // A non-number amount is "no mix", not a colour full of NaNs.
+  var amount = Number(t)
+  var k = isFinite(amount) ? clamp(amount, 0, 1) : 0
+  var alphaA = a.a === undefined ? 1 : a.a
+  var alphaB = b.a === undefined ? 1 : b.a
+  return {
+    r: a.r + (b.r - a.r) * k,
+    g: a.g + (b.g - a.g) * k,
+    b: a.b + (b.b - a.b) * k,
+    a: alphaA + (alphaB - alphaA) * k
+  }
+}
+
+// `hot` pulled toward `ink` only as far as it must to clear `floor` against
+// `surface`. The first step that clears wins, so a surface the theme already
+// reads leaves the theme's own hot colour untouched, and the whole ramp from
+// ink to hot then stays on the surface's far side. When no mix clears — a
+// surface even the ink cannot read — the ink is the best answer there is.
+function legibleHot(hot, ink, surface, floor) {
+  var need = isFinite(floor) ? floor : 0
+  if (contrastRatio(hot, surface) >= need) return hot
+  var steps = 100
+  for (var i = 1; i <= steps; i++) {
+    var candidate = mixColor(hot, ink, i / steps)
+    if (contrastRatio(candidate, surface) >= need) return candidate
+  }
+  return ink
+}
+
+// Whether two colours are the same to the 8-bit channel, so a colour handed
+// back by the shell can be recognised as the theme's own.
+function sameColor(a, b) {
+  if (!a || !b) return false
+  function byte(value) {
+    var c = Number(value)
+    return isFinite(c) ? Math.round(c * 255) : -1
+  }
+  return byte(a.r) === byte(b.r) && byte(a.g) === byte(b.g) && byte(a.b) === byte(b.b)
+}
+
+// The candidate that reads best on `surface`. For a mark whose ink was chosen
+// for a different surface than the one it is painted on: a theme that inks its
+// bar for a light bar surface hands the panel a dark ink, and the panel's card
+// is the theme background, so that ink would vanish into it. Taking the best of
+// the theme's own text colours keeps the panel readable without inventing one.
+function bestInk(candidates, surface) {
+  var best = null
+  var bestRatio = -1
+  for (var i = 0; i < (candidates ? candidates.length : 0); i++) {
+    var candidate = candidates[i]
+    if (!candidate) continue
+    var ratio = contrastRatio(candidate, surface)
+    if (ratio > bestRatio) {
+      best = candidate
+      bestRatio = ratio
+    }
+  }
+  return best
+}
+
+// `hot` kept on the ink's side of the luminance scale: the answer for a
+// surface whose colour QML cannot read (a bar that is clear over the
+// wallpaper). The ink was chosen to read there, so a hot end no closer to the
+// paper than the ink is at least as legible as the ink is — no guess about the
+// wallpaper's colour, and no change when the hot end already sits on that side.
+// `paperIsLight` says which side the paper is on, read off which theme colour
+// the shell picked as the ink (see Widget.qml).
+function onInkSide(hot, ink, paperIsLight) {
+  var target = luminance(ink)
+  var source = luminance(hot)
+  if (paperIsLight ? source <= target : source >= target) return hot
+
+  var lo = 0
+  var hi = 1
+  // 16 halvings settle the mix far below one 8-bit step.
+  for (var i = 0; i < 16; i++) {
+    var mid = (lo + hi) / 2
+    var lit = luminance(mixColor(hot, ink, mid))
+    if (paperIsLight ? lit > target : lit < target) lo = mid
+    else hi = mid
+  }
+  return mixColor(hot, ink, hi)
+}
