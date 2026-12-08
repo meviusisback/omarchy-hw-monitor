@@ -97,7 +97,7 @@ the bar:
   (zero background cost when closed).
 - **Processor details** — full CPU model name (without cutoff), load, clock
   frequency, dynamic temperature color, and 1m/5m/15m load average meters.
-- **Memory breakdown** — used/total GiB visual meter, available, cache, and
+- **Memory breakdown** — used/total visual meter, available, cache, and
   swap usage.
 - **Top processes** — the top processes sorted by RAM or CPU (switch in the
   header), with share and CPU% per process, blue ramp bars toward the theme

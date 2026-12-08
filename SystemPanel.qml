@@ -947,7 +947,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + " GiB (" + Math.round(hw.ramView.percent) + "%)") : "–"
+                  text: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G (" + Math.round(hw.ramView.percent) + "%)") : "–"
                   color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -996,16 +996,16 @@ KeyboardPanel {
 
                 InfoPair {
                   label: "Available"
-                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.availableKib)) + " GiB") : "–"
+                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.availableKib)) + "G") : "–"
                 }
                 InfoPair {
                   visible: root.ramShared
                   label: "GPU (shared)"
-                  value: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.gpuKib)) + " GiB") : "–"
+                  value: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.gpuKib)) + "G") : "–"
                 }
                 InfoPair {
                   label: "Page Cache"
-                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + " GiB") : "–"
+                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + "G") : "–"
                 }
               }
 
@@ -1015,11 +1015,11 @@ KeyboardPanel {
 
                 InfoPair {
                   label: "Swap Used"
-                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + " GiB") : "0 GiB"
+                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + "G") : "0G"
                 }
                 InfoPair {
                   label: "Swap Total"
-                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + " GiB") : "None"
+                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + "G") : "None"
                 }
               }
             }
@@ -1168,7 +1168,7 @@ KeyboardPanel {
                       id: procFigs
                       textFormat: Text.PlainText
                       anchors.verticalCenter: parent.verticalCenter
-                      text: Model.formatGib(Model.gibFromKib(modelData.rssKib)) + " GiB \u00b7 CPU " + Math.round(modelData.cpu) + "%"
+                      text: Model.formatGib(Model.gibFromKib(modelData.rssKib)) + "G \u00b7 CPU " + Math.round(modelData.cpu) + "%"
                       color: sevColor
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -1275,7 +1275,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + " GiB (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
+                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + "G (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
                   color: root.warm(root.baseColor, Model.severity(hw.gpuVramPercent, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1337,12 +1337,12 @@ KeyboardPanel {
               InfoPair {
                 width: (parent.width - parent.spacing) / 2
                 label: "Dedicated"
-                value: Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB"
+                value: Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + "G"
               }
               InfoPair {
                 width: (parent.width - parent.spacing) / 2
                 label: "Shared"
-                value: Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + " GiB"
+                value: Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + "G"
               }
             }
           }
@@ -1422,7 +1422,7 @@ KeyboardPanel {
 
                   Text {
                     textFormat: Text.PlainText
-                    text: card.s ? (Model.formatGib(Model.gibFromBytes(card.s.vramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(card.s.vramTotalBytes)) + " GiB (" + Math.round(card.vramPct) + "%)") : "–"
+                    text: card.s ? (Model.formatGib(Model.gibFromBytes(card.s.vramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(card.s.vramTotalBytes)) + "G (" + Math.round(card.vramPct) + "%)") : "–"
                     color: root.warm(root.baseColor, Model.severity(card.vramPct, root.warnPercent, root.criticalPercent))
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption

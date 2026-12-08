@@ -438,12 +438,12 @@ Panel {
       lines.push(String(hw.gpuInfo.name))
       if (hw.gpuVramTotalBytes > 0) {
         lines.push((hw.gpuMemShared ? "Memory " : "VRAM ") + Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / "
-                   + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + " GiB  ·  "
+                   + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + "G  ·  "
                    + Model.formatPercent(hw.gpuVramPercent))
         if (hw.gpuMemShared) {
-          lines.push("Dedicated " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB  ·  Shared "
+          lines.push("Dedicated " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + "G  ·  Shared "
                      + Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / "
-                     + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + " GiB")
+                     + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + "G")
         }
       }
       var extras = []
@@ -455,12 +455,12 @@ Panel {
     if (hw.memory) {
       lines.push("")
       lines.push("RAM  " + Model.formatGib(Model.gibFromKib(hw.memory.usedKib)) + " / "
-                 + Model.formatGib(Model.gibFromKib(hw.memory.totalKib)) + " GiB  ·  "
+                 + Model.formatGib(Model.gibFromKib(hw.memory.totalKib)) + "G  ·  "
                  + Model.formatPercent(hw.memory.percent))
-      lines.push("Cache " + Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + " GiB"
+      lines.push("Cache " + Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + "G"
                  + (hw.memory.swapTotalKib > 0
                     ? "  ·  Swap " + Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + " / "
-                      + Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + " GiB"
+                      + Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + "G"
                     : ""))
     }
 
