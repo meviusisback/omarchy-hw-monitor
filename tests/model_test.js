@@ -109,3 +109,36 @@ assert.deepEqual(gpuMemory(6 * GIB, 8 * GIB, -1, -1), { usedBytes: 6 * GIB, tota
 assert.deepEqual(gpuMemory(-1, -1, 5 * GIB, 8 * GIB), { usedBytes: -1, totalBytes: -1 })
 
 console.log("model tests passed")
+
+// installedBytes from hw-probe must survive parseProbe; junk is dropped.
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [], memory: { installedBytes: 68719476736 } })).installedRamBytes, 68719476736)
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [] })).installedRamBytes, 0)
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [], memory: { installedBytes: "x" } })).installedRamBytes, 0)
+assert.equal(parseProbe("").installedRamBytes, 0)
+
+// ramBreakdown: this laptop (64 GiB installed, MemTotal 61 GiB, 2 GiB carve-out, 28 GiB GTT in use).
+const GiB = 1024 * 1024 * 1024
+const aptMem = parseMemory("MemTotal: " + 61 * 1024 * 1024 + " kB\nMemAvailable: " + 11 * 1024 * 1024 + " kB\n")
+const apuRam = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 28 * GiB, true)
+assert.equal(apuRam.shared, true)
+assert.equal(apuRam.totalKib, 64 * 1024 * 1024)
+assert.equal(apuRam.usedKib, 53 * 1024 * 1024)
+assert.equal(apuRam.gpuKib, 30 * 1024 * 1024)
+assert.equal(apuRam.appsKib, 23 * 1024 * 1024)
+assert.equal(apuRam.appsKib + apuRam.gpuKib, apuRam.usedKib)
+assert.ok(Math.abs(apuRam.percent - 100 * 53 / 64) < 1e-9)
+// GPU share larger than used memory is clamped: nothing negative.
+const clamped = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 60 * GiB, true)
+assert.equal(clamped.appsKib, 0)
+assert.equal(clamped.gpuKib, clamped.usedKib)
+// Missing installed RAM falls back to MemTotal.
+const noDmi = ramBreakdown(aptMem, 0, 2 * GiB, 28 * GiB, true)
+assert.equal(noDmi.totalKib, 61 * 1024 * 1024)
+assert.equal(noDmi.usedKib, 50 * 1024 * 1024)
+// Discrete GPU / no shared memory: exactly /proc/meminfo, installed RAM ignored.
+const discrete = ramBreakdown(aptMem, 64 * GiB, 8 * GiB, -1, false)
+assert.equal(discrete.shared, false)
+assert.equal(discrete.totalKib, aptMem.totalKib)
+assert.equal(discrete.usedKib, aptMem.usedKib)
+assert.equal(discrete.percent, aptMem.percent)
+assert.equal(ramBreakdown(null, 0, 0, 0, true), null)

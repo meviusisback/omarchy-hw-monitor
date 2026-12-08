@@ -31,10 +31,15 @@ Item {
   property color trackColor: Qt.rgba(baseColor.r, baseColor.g, baseColor.b, 0.14)
   property real diameter: Style.space(108)
   property real arcWidth: Math.max(3, Style.space(4))
+  // Optional second segment (e.g. the GPU's share of RAM): a fraction of the
+  // full scale drawn after the main arc in its own colour.
+  property real secondRatio: 0
+  property color secondColor: "transparent"
   property string fontFamily: Style.font.family
 
   readonly property string displayTitle: title !== "" ? title : label
   readonly property real fraction: ratio >= 0 ? Math.max(0, Math.min(1, ratio)) : (max > 0 ? Math.max(0, Math.min(1, value / max)) : 0)
+  readonly property real secondFraction: Math.max(0, Math.min(1 - fraction, secondRatio))
   readonly property bool arcVisible: fraction > 0.004
 
   // 0° is 3 o'clock, increasing clockwise
@@ -99,6 +104,28 @@ Item {
         radiusY: root.arcRadius
         startAngle: root.dialStart
         sweepAngle: root.dialSweep * root.fraction
+      }
+    }
+  }
+
+  Shape {
+    anchors.fill: parent
+    visible: root.secondFraction > 0.004
+    preferredRendererType: Shape.CurveRenderer
+
+    ShapePath {
+      strokeWidth: root.arcWidth
+      strokeColor: root.secondColor
+      fillColor: "transparent"
+      capStyle: ShapePath.FlatCap
+
+      PathAngleArc {
+        centerX: root.width / 2
+        centerY: root.height / 2
+        radiusX: root.arcRadius
+        radiusY: root.arcRadius
+        startAngle: root.dialStart + root.dialSweep * root.fraction
+        sweepAngle: root.dialSweep * root.secondFraction
       }
     }
   }

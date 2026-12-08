@@ -88,7 +88,7 @@ function clamp(value, min, max) {
 // untrusted anyway: keep only known keys with expected types, and accept a
 // sensor path only when it lives under /sys or /proc.
 function parseProbe(raw) {
-  var empty = { ok: false, cpu: { model: "CPU", cores: 0, threads: 0 }, gpus: [] }
+  var empty = { ok: false, cpu: { model: "CPU", cores: 0, threads: 0 }, gpus: [], installedRamBytes: 0 }
   var text = String(raw || "").trim()
   if (text === "") return empty
   try {
@@ -135,7 +135,10 @@ function parseProbe(raw) {
       }
       gpus.push(gpu)
     }
-    return { ok: true, cpu: cpu, gpus: gpus }
+    var rawMem = parsed.memory && typeof parsed.memory === "object" ? parsed.memory : {}
+    var installed = Math.floor(toNumberSafe(rawMem.installedBytes, 0))
+    return { ok: true, cpu: cpu, gpus: gpus,
+             installedRamBytes: installed > 0 && installed < 1e15 ? installed : 0 }
   } catch (e) {
     return empty
   }
@@ -372,6 +375,26 @@ function gpuMemory(vramUsed, vramTotal, gttUsed, gttTotal) {
   if (!(vramTotal > 0) || !(gttTotal > 0)) return { usedBytes: vramUsed, totalBytes: vramTotal }
   var shared = gttUsed >= 0 ? Math.min(gttUsed, gttTotal) : 0
   return { usedBytes: Math.max(0, vramUsed) + shared, totalBytes: vramTotal + gttTotal }
+}
+
+// RAM as the owner counts it. Without shared GPU memory this is /proc/meminfo
+// unchanged. With it, the total is the installed RAM (MemTotal misses what the
+// BIOS carve-out and firmware reserve), "used" is everything apps cannot have
+// (installed - MemAvailable), and the GPU's share (carve-out + GTT in use) is
+// split out so the two parts add up to used. Falls back to MemTotal when the
+// installed size is unknown or smaller than MemTotal.
+function ramBreakdown(mem, installedBytes, vramTotalBytes, gttUsedBytes, shared) {
+  if (!mem) return null
+  if (!shared) {
+    return { shared: false, totalKib: mem.totalKib, usedKib: mem.usedKib,
+             appsKib: mem.usedKib, gpuKib: 0, percent: mem.percent }
+  }
+  var installedKib = installedBytes > 0 ? installedBytes / 1024 : 0
+  var total = Math.max(mem.totalKib, installedKib)
+  var used = clamp(total - mem.availableKib, 0, total)
+  var gpu = clamp((Math.max(0, vramTotalBytes) + Math.max(0, gttUsedBytes)) / 1024, 0, used)
+  return { shared: true, totalKib: total, usedKib: used, appsKib: used - gpu, gpuKib: gpu,
+           percent: total > 0 ? clamp(100 * used / total, 0, 100) : 0 }
 }
 
 function gibFromBytes(bytes) {

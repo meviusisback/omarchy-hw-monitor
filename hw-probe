@@ -393,6 +393,12 @@ fi
 
 gpu_entries+=("${idle_entries[@]+"${idle_entries[@]}"}")
 
+# Installed RAM: the DMI memory-device sizes, readable without root through
+# udev's database. Empty when unavailable; the consumer then keeps MemTotal.
+installed_ram=$(udevadm info /sys/devices/virtual/dmi/id 2>/dev/null | awk -F= '
+  /^E: MEMORY_DEVICE_[0-9]+_SIZE=[0-9]+$/ { sum += $2 }
+  END { if (sum > 0) printf "%.0f", sum }')
+
 # -------------------------------------------------------------------- output
 
 printf '{'
@@ -409,4 +415,6 @@ for i in "${!gpu_entries[@]}"; do
   ((i > 0)) && printf ', '
   printf '%s' "${gpu_entries[i]}"
 done
-printf ']}\n'
+printf ']'
+[[ $installed_ram =~ ^[0-9]+$ ]] && printf ', "memory": {"installedBytes": %s}' "$installed_ram"
+printf '}\n'

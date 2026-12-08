@@ -109,5 +109,15 @@ class TestSharedGpuMemory(unittest.TestCase):
         self.assertIn("vramTotalPath", g)
 
 
+class TestInstalledRam(unittest.TestCase):
+    def test_installed_bytes_is_a_clean_number_when_reported(self):
+        out = subprocess.run([PROBE], capture_output=True, text=True, timeout=30).stdout
+        mem = json.loads(out).get("memory")
+        # udev DMI data is absent in some containers: only check it when given.
+        if mem is not None:
+            self.assertIsInstance(mem["installedBytes"], int)
+            self.assertGreater(mem["installedBytes"], 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
