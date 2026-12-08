@@ -387,13 +387,13 @@ function ramBreakdown(mem, installedBytes, vramTotalBytes, gttUsedBytes, shared)
   if (!mem) return null
   if (!shared) {
     return { shared: false, totalKib: mem.totalKib, usedKib: mem.usedKib,
-             appsKib: mem.usedKib, gpuKib: 0, percent: mem.percent }
+             cpuKib: mem.usedKib, gpuKib: 0, percent: mem.percent }
   }
   var installedKib = installedBytes > 0 ? installedBytes / 1024 : 0
   var total = Math.max(mem.totalKib, installedKib)
   var used = clamp(total - mem.availableKib, 0, total)
   var gpu = clamp((Math.max(0, vramTotalBytes) + Math.max(0, gttUsedBytes)) / 1024, 0, used)
-  return { shared: true, totalKib: total, usedKib: used, appsKib: used - gpu, gpuKib: gpu,
+  return { shared: true, totalKib: total, usedKib: used, cpuKib: used - gpu, gpuKib: gpu,
            percent: total > 0 ? clamp(100 * used / total, 0, 100) : 0 }
 }
 

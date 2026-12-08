@@ -55,7 +55,7 @@ KeyboardPanel {
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
   // Second colour for the GPU's share of RAM: the panel's own foreground,
-  // dimmed, so it reads apart from the accent-coloured apps share on any theme.
+  // dimmed, so it reads apart from the accent-coloured CPU share on any theme.
   readonly property color gpuShareColor: Qt.darker(baseColor, 1.2)
   readonly property bool ramShared: hw.ramView ? hw.ramView.shared : false
 
@@ -574,7 +574,7 @@ KeyboardPanel {
             valueText: hw.ramView ? Math.round(hw.ramView.percent) + "%" : "–"
             subText: hw.ramView ? (Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + "/" + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G") : ""
             subTextColor: root.dimColor
-            ratio: hw.ramView ? (root.ramShared ? hw.ramView.appsKib : hw.ramView.usedKib) / hw.ramView.totalKib : 0
+            ratio: hw.ramView ? (root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib : 0
             secondRatio: hw.ramView && root.ramShared ? hw.ramView.gpuKib / hw.ramView.totalKib : 0
             secondColor: root.gpuShareColor
             baseColor: root.baseColor
@@ -594,7 +594,7 @@ KeyboardPanel {
               Rectangle { width: Style.space(6); height: width; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: Commons.Color.accent }
               Text {
                 textFormat: Text.PlainText
-                text: "apps " + (hw.ramView ? Model.formatGib(Model.gibFromKib(hw.ramView.appsKib)) : "–") + "G"
+                text: "CPU " + (hw.ramView ? Model.formatGib(Model.gibFromKib(hw.ramView.cpuKib)) : "–") + "G"
                 color: root.dimColor
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -967,11 +967,11 @@ KeyboardPanel {
                   anchors.bottom: parent.bottom
                   radius: parent.radius
                   color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
-                  width: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.appsKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
+                  width: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
 
-                // GPU's share of RAM, drawn after the apps segment.
+                // GPU's share of RAM, drawn after the CPU segment.
                 Rectangle {
                   visible: root.ramShared && width > 0
                   anchors.top: parent.top
