@@ -1201,7 +1201,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: "VRAM"
+                  text: hw.gpuMemShared ? "Memory" : "VRAM"
                   color: Qt.darker(root.baseColor, 1.4)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1215,7 +1215,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuVramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
+                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + " GiB (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
                   color: root.warm(root.baseColor, Model.severity(hw.gpuVramPercent, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1265,6 +1265,24 @@ KeyboardPanel {
                 InfoPair { label: "Clock"; value: hw.gpuMhz > 0 ? Model.formatGhz(hw.gpuMhz) : "–" }
                 InfoPair { label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
                 InfoPair { label: "Driver"; value: hw.gpuInfo && hw.gpuInfo.kind ? String(hw.gpuInfo.kind) : "–" }
+              }
+            }
+
+            // Integrated GPU: the two parts of the Memory figure above.
+            Row {
+              width: parent.width
+              spacing: Style.space(16)
+              visible: hw.gpuMemShared
+
+              InfoPair {
+                width: (parent.width - parent.spacing) / 2
+                label: "Dedicated"
+                value: Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB"
+              }
+              InfoPair {
+                width: (parent.width - parent.spacing) / 2
+                label: "Shared"
+                value: Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + " GiB"
               }
             }
           }

@@ -437,9 +437,14 @@ Panel {
       lines.push(gpu)
       lines.push(String(hw.gpuInfo.name))
       if (hw.gpuVramTotalBytes > 0) {
-        lines.push("VRAM " + Model.formatGib(Model.gibFromBytes(hw.gpuVramUsedBytes)) + " / "
-                   + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB  ·  "
+        lines.push((hw.gpuMemShared ? "Memory " : "VRAM ") + Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / "
+                   + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + " GiB  ·  "
                    + Model.formatPercent(hw.gpuVramPercent))
+        if (hw.gpuMemShared) {
+          lines.push("Dedicated " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB  ·  Shared "
+                     + Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / "
+                     + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + " GiB")
+        }
       }
       var extras = []
       if (hw.gpuRpm >= 0) extras.push("Fan " + Model.formatRpm(hw.gpuRpm))

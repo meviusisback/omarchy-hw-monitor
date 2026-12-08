@@ -89,4 +89,12 @@ assert.equal(steadyGpuTemp("asahi", 2.2, 53.9, 1000, 1001 + gpuTempHoldMs), -1)
 assert.equal(steadyGpuTemp("asahi", 48, 53.9, 1000, 99999), 48)
 assert.equal(steadyGpuTemp("amdgpu", 2.2, 53.9, 1000, 1000), 2.2)
 
+// Integrated GPU: carve-out and shared GTT add up; discrete (gtt -1) is untouched.
+const GIB = 1073741824
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, 28 * GIB, 52 * GIB), { usedBytes: 30 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, 60 * GIB, 52 * GIB), { usedBytes: 54 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, -1, 52 * GIB), { usedBytes: 2 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(6 * GIB, 8 * GIB, -1, -1), { usedBytes: 6 * GIB, totalBytes: 8 * GIB })
+assert.deepEqual(gpuMemory(-1, -1, 5 * GIB, 8 * GIB), { usedBytes: -1, totalBytes: -1 })
+
 console.log("model tests passed")

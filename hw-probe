@@ -45,6 +45,23 @@ field_path() {
   printf '%s: %s, ' "$(json_str "$key")" "$(json_str "$path")"
 }
 
+# An integrated amdgpu GPU (APU) has no memory of its own: mem_info_vram_* is
+# only the small BIOS carve-out, and the GPU works mostly in system RAM through
+# GTT (mem_info_gtt_*). amdgpu reports no "is APU" flag in sysfs, so it is
+# inferred: a discrete card's VRAM reports a vendor (mem_info_vram_vendor,
+# hidden by the kernel when unknown) and is never smaller than its GTT window,
+# which the driver caps near the card's own VRAM. Anything else with a GTT
+# window larger than its VRAM is treated as shared memory. A discrete card
+# keeps reporting VRAM alone.
+gtt_paths_for() {
+  local dev=$1 driver=$2 vram gtt
+  [[ $driver == amdgpu && ! -e $dev/mem_info_vram_vendor ]] || return 0
+  { vram=$(<"$dev/mem_info_vram_total"); gtt=$(<"$dev/mem_info_gtt_total"); } 2>/dev/null || return 0
+  [[ $vram =~ ^[0-9]+$ && $gtt =~ ^[0-9]+$ ]] && (( vram > 0 && gtt > vram )) || return 0
+  field_path gttUsedPath "$dev/mem_info_gtt_used"
+  field_path gttTotalPath "$dev/mem_info_gtt_total"
+}
+
 trim() {
   local s=$1
   s=${s#"${s%%[![:space:]]*}"}
@@ -268,7 +285,7 @@ gpu_entries=()
 # keep picking the discrete card it picked before.
 idle_entries=()
 
-for card in /sys/class/drm/card[0-9]*; do
+for card in "${HW_PROBE_DRM_ROOT:-/sys/class/drm}"/card[0-9]*; do
   # Connectors are siblings named card1-DP-1; only the card itself has a device.
   [[ $card == *-* ]] && continue
   dev=$card/device
@@ -297,6 +314,7 @@ for card in /sys/class/drm/card[0-9]*; do
   entry+="$(field_path busyPath "$dev/gpu_busy_percent")"
   entry+="$(field_path vramUsedPath "$dev/mem_info_vram_used")"
   entry+="$(field_path vramTotalPath "$dev/mem_info_vram_total")"
+  entry+="$(gtt_paths_for "$dev" "$driver")"
   if [[ -n $hw ]]; then
     entry+="$(field_path tempPath "$(gpu_temp_for "$hw")")"
     # power1_average is the running average board draw; power1_input is the

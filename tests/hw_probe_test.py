@@ -71,5 +71,43 @@ class TestNvidiaDiscoveryBound(unittest.TestCase):
             pass
 
 
+class TestSharedGpuMemory(unittest.TestCase):
+    """hw-probe adds GTT paths for an integrated amdgpu, never for a discrete card."""
+
+    GIB = 1 << 30
+
+    def _probe(self, vram, gtt, vendor):
+        with tempfile.TemporaryDirectory(prefix="hwprobedrm") as d:
+            dev = os.path.join(d, "card0", "device")
+            os.makedirs(dev)
+            files = {"uevent": "DRIVER=amdgpu\n", "gpu_busy_percent": "3\n",
+                     "mem_info_vram_total": "%d\n" % vram, "mem_info_vram_used": "1\n",
+                     "mem_info_gtt_total": "%d\n" % gtt, "mem_info_gtt_used": "1\n"}
+            if vendor:
+                files["mem_info_vram_vendor"] = "samsung\n"
+            for name, text in files.items():
+                with open(os.path.join(dev, name), "w") as f:
+                    f.write(text)
+            env = dict(os.environ, HW_PROBE_DRM_ROOT=d)
+            out = subprocess.run([PROBE], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=15, check=True).stdout
+            gpus = json.loads(out.decode())["gpus"]
+            return [g for g in gpus if g.get("kind") == "amdgpu"][0]
+
+    def test_apu_reports_gtt(self):
+        g = self._probe(2 * self.GIB, 52 * self.GIB, vendor=False)
+        self.assertTrue(g["gttTotalPath"].endswith("mem_info_gtt_total"))
+        self.assertTrue(g["gttUsedPath"].endswith("mem_info_gtt_used"))
+
+    def test_discrete_with_vendor_has_no_gtt(self):
+        g = self._probe(16 * self.GIB, 32 * self.GIB, vendor=True)
+        self.assertNotIn("gttTotalPath", g)
+
+    def test_discrete_without_vendor_and_gtt_not_larger_has_no_gtt(self):
+        g = self._probe(8 * self.GIB, 8 * self.GIB, vendor=False)
+        self.assertNotIn("gttTotalPath", g)
+        self.assertIn("vramTotalPath", g)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

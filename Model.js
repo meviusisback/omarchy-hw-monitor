@@ -364,6 +364,16 @@ function gibFromKib(kib) {
   return kib / KIB_PER_GIB
 }
 
+// GPU memory as one figure. An integrated GPU (the probe supplies GTT paths
+// only for those) works mostly in system RAM, so its dedicated carve-out and
+// its shared GTT window add up; a discrete card passes gtt = -1 and gets its
+// VRAM back unchanged.
+function gpuMemory(vramUsed, vramTotal, gttUsed, gttTotal) {
+  if (!(vramTotal > 0) || !(gttTotal > 0)) return { usedBytes: vramUsed, totalBytes: vramTotal }
+  var shared = gttUsed >= 0 ? Math.min(gttUsed, gttTotal) : 0
+  return { usedBytes: Math.max(0, vramUsed) + shared, totalBytes: vramTotal + gttTotal }
+}
+
 function gibFromBytes(bytes) {
   return bytes / BYTES_PER_GIB
 }
