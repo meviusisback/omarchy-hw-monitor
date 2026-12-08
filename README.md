@@ -34,7 +34,11 @@ the bar, the diagnosis in the panel.
   per application, and per-tab `[domain]` hints for Chromium-family browsers
   when grouping is off (a hint, not evidence — see [How it works](#how-it-works)).
 - **Warn/critical coloring** — numbers, glyphs, and gauges warm toward the
-  theme's urgent colour at configurable load and temperature thresholds.
+  theme's urgent colour at configurable load and temperature thresholds, and
+  the hot end is measured against the surface the mark sits on, so it stays
+  legible on a clear bar over a pale wallpaper instead of fading into it. At
+  the threshold the state is also carried by a shape (a rule under the glyph,
+  an underline under the figure), so it survives a hot colour that collides.
 - **Per-widget settings** — readout mode, formats, icons, thresholds, and
   which screens to draw on, all without touching code.
 
@@ -232,11 +236,40 @@ omarchy bar set meviusisback.hw-monitor fahrenheit true --json
 | `refreshIntervalSec` | int | `2` | Seconds between samples. `1` is as fast as `FileView` makes sense; `5` is plenty for a background bar. |
 | `gpu` | string | `"auto"` | `"auto"` prefers the card driving connected displays, then a card reporting load; `"busiest"` follows the NVIDIA card with the highest load; otherwise an index (`0`, `1`) or name substring. |
 | `warnPercent` | int | `70` | Load threshold where numbers and glyphs warm toward the urgent colour. |
-| `criticalPercent` | int | `90` | Load threshold where the gauge glows and color reaches full urgent. |
+| `criticalPercent` | int | `90` | Load threshold where the gauge glows, the colour reaches the hot end, and the rule/underline appears. |
 | `warnTempC` | int | `75` | Temperature threshold (°C) where figures warm toward urgent. |
-| `criticalTempC` | int | `90` | Temperature threshold (°C) where temperature turns hot urgent red. |
+| `criticalTempC` | int | `90` | Temperature threshold (°C) where temperature reaches the hot end and is underlined. |
 | `clickCommand` | string | `""` | Shell command run on left click via `bash -lc` as you, unsandboxed. Empty opens the built-in system panel popup. Only set it from a source you trust: whatever can write this widget's settings can run code on your next click. |
 | `monitors` | array/string | `[]` | Connector names to draw on (e.g. `["DP-1"]`). Empty draws on all screens. |
+
+## Legibility of the hot end
+
+A reading is drawn in the bar's ink and warms toward the theme's urgent colour
+as it climbs. The urgent colour is chosen by the theme against the theme's
+**background**; the mark is painted on whatever the bar actually shows. Those
+are not the same surface:
+
+- an opaque bar paints `[bar] background` from `shell.toml`;
+- a clear bar (`omarchy bar background none`) paints the **wallpaper**, which
+  QML cannot read. The shell hands such a bar `barForeground`, an ink it picked
+  to read on that wallpaper, and that ink is the only proof of what legible
+  means there.
+
+So the hot end is measured per surface at runtime (`Model.legibleHot`): if the
+theme's urgent clears WCAG AA for large text and graphical marks (3:1) on that
+surface it is used untouched, and if it does not it is mixed toward the ink —
+the colour already proven to read there — until it does. On a clear bar, where
+no surface colour exists to measure, the hot end is instead kept on the ink's
+side of the luminance scale (`Model.onInkSide`): equal luminance is equal
+contrast on whatever colour is behind the bar. Nothing is hard-coded and no
+palette role is invented; a theme whose urgent already reads is unchanged.
+
+The panel does the same against its own card (`popups.background`), and takes
+the theme colour that reads best on that card, so a theme that inks a light bar
+dark does not black out the panel it opens.
+
+At the threshold the reading no longer relies on colour alone: a rule under the
+glyph and an underline under the figure carry the state as shapes.
 
 ## How it works
 

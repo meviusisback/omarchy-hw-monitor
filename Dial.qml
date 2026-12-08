@@ -15,16 +15,20 @@ Item {
   property real ratio: -1
   property string valueText: ""
   property string subText: ""
-  property int severity: 0
+  // Continuous 0..1, exactly as Model.severity returns it. As an `int` this
+  // truncated: 0.99 became 0 (unremarkable) and the >= 2 critical branch could
+  // never be reached from a reading at all.
+  property real severity: 0
+  readonly property bool critical: severity >= 1
   property color baseColor: Commons.Color.foreground
   property color accentColor: Commons.Color.accent
   property color hotColor: Commons.Color.urgent
   property color valueColor: {
-    if (severity >= 2) return hotColor
-    if (severity === 1) return Qt.rgba(baseColor.r + (hotColor.r - baseColor.r) * 0.6,
-                                       baseColor.g + (hotColor.g - baseColor.g) * 0.6,
-                                       baseColor.b + (hotColor.b - baseColor.b) * 0.6,
-                                       baseColor.a)
+    if (critical) return hotColor
+    if (severity > 0) return Qt.rgba(baseColor.r + (hotColor.r - baseColor.r) * 0.6 * severity,
+                                     baseColor.g + (hotColor.g - baseColor.g) * 0.6 * severity,
+                                     baseColor.b + (hotColor.b - baseColor.b) * 0.6 * severity,
+                                     baseColor.a)
     return accentColor
   }
   property color subTextColor: Qt.darker(baseColor, 1.4)
@@ -152,6 +156,9 @@ Item {
       font.family: root.fontFamily
       font.pixelSize: Style.font.title
       font.bold: true
+      // A shape, not a colour: the critical state has to survive a hot end that
+      // lands on the surface, and on this card it has to survive the arc too.
+      font.underline: root.critical
       color: root.valueColor
       Behavior on color { ColorAnimation { duration: 240 } }
     }

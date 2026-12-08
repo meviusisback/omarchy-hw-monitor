@@ -49,8 +49,27 @@ KeyboardPanel {
     }
   }
 
-  readonly property color baseColor: root.bar ? root.bar.foreground : Commons.Color.foreground
-  readonly property color hotColor: root.bar ? root.bar.urgent : Commons.Color.urgent
+  // The panel paints its own card, so unlike the bar it can measure the surface
+  // its marks sit on. Its ink is the theme's text colour, chosen against that
+  // card by the same theme; its hot end is not — that is the theme's urgent,
+  // chosen against the theme background. Measured here, per surface and at
+  // runtime, and pulled toward the ink until it clears the same floor the bar
+  // uses (WCAG AA for large text and the shapes beside it).
+  readonly property color surfaceColor: Commons.Color.popups.background
+  readonly property real contrastFloor: 3
+  // Not the bar's ink: that one was chosen for the bar's surface. A theme that
+  // paints a light bar hands us a dark ink, and this card is the theme
+  // background, so the bar's ink would vanish into the panel. The bar's ink
+  // still wins whenever it reads here, which is every theme whose bar and card
+  // share a side of the scale.
+  readonly property color baseColor: Model.bestInk(
+    [root.bar ? root.bar.foreground : Commons.Color.foreground,
+     Commons.Color.foreground, Commons.Color.background], surfaceColor)
+  readonly property color hotColor: {
+    var urgent = root.bar ? root.bar.urgent : Commons.Color.urgent
+    var ink = Model.legibleHot(urgent, baseColor, surfaceColor, contrastFloor)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
   readonly property color dimColor: Qt.darker(baseColor, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 

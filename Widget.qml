@@ -151,9 +151,50 @@ Panel {
   // ------------------------------------------------------------------ color
 
   readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
-  readonly property color hot: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  // Where these marks are painted. An opaque bar paints its theme background,
+  // so that is the surface and it can be measured. A clear bar paints the
+  // wallpaper, which QML cannot read (frost's is #8a9bab, which is why the
+  // numbers read dark there and not in the theme's own text colour), so the
+  // hot end is anchored to the ink instead: see `hot` below. A glassy bar
+  // reports no flag of its own, so it is measured as opaque — the same model
+  // the shell uses when it keeps the theme's text colour on one.
+  // An opaque bar paints `background`. A clear one paints the wallpaper, which
+  // QML cannot read — but the ink it was handed says which case that is: the
+  // theme's own bar text means the theme paired that ink with its background
+  // (a glassy bar, or the mist the shell draws when the wallpaper cannot hold
+  // contrast), so the background is the surface and it can be measured. Any
+  // other ink was adapted to the wallpaper itself, and no surface colour exists.
+  readonly property bool inkIsTheme: !!bar && Model.sameColor(bar.barForeground, Commons.Color.bar.text)
+  readonly property bool surfaceKnown: !bar || bar.transparent === false || inkIsTheme
+  readonly property color surface: bar && bar.transparent === false ? bar.background : Commons.Color.background
+
+  // A clear bar's ink is the shell's choice between the theme's background and
+  // its foreground (omarchy-bar-text-color). The one it did not pick is the
+  // side the wallpaper is on.
+  readonly property bool paperIsLight: Model.contrastRatio(base, Commons.Color.background)
+    < Model.contrastRatio(base, Commons.Color.foreground)
+
+  // WCAG AA for large text, and for the graphical marks that sit beside it. A
+  // bar figure at 12px bold is both, and so is a gauge fill.
+  readonly property real contrastFloor: 3
+
+  // The warm end of every severity blend. The theme's urgent is chosen against
+  // the theme background, not against the surface above, so it can land on the
+  // surface it is drawn on: on frost #869aac over #8a9bab is 1.02:1, invisible
+  // at the exact moment the reading turns critical. Measured here, per surface
+  // and at runtime, and pulled toward the ink until it clears the floor. On a
+  // surface that cannot be read, the ink's own luminance is the floor: equal
+  // luminance is equal contrast on whatever colour is behind the bar.
+  readonly property color hot: {
+    var urgent = bar ? bar.urgent : Commons.Color.urgent
+    var ink = surfaceKnown
+      ? Model.legibleHot(urgent, base, surface, contrastFloor)
+      : Model.onInkSide(urgent, base, paperIsLight)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
 
   function warm(from, amount) {
     if (!(amount > 0)) return from
@@ -286,7 +327,8 @@ Panel {
         tempC: hw.gpuTempC,
         clock: Model.formatGhzShort(hw.gpuMhz),
         ratio: meterValue >= 0 ? meterValue / 100 : 0,
-        severity: Model.severity(busy, warnPercent, criticalPercent)
+        severity: Model.severity(busy, warnPercent, criticalPercent),
+        critical: busy >= criticalPercent
       }
     }
 
@@ -304,7 +346,8 @@ Panel {
         tempC: hw.cpuTempC,
         clock: Model.formatGhzShort(hw.cpuMhz),
         ratio: hw.cpuPercent >= 0 ? hw.cpuPercent / 100 : 0,
-        severity: Model.severity(hw.cpuPercent, warnPercent, criticalPercent)
+        severity: Model.severity(hw.cpuPercent, warnPercent, criticalPercent),
+        critical: hw.cpuPercent >= criticalPercent
       }
     }
 
@@ -322,7 +365,8 @@ Panel {
         tempC: hw.cpuTempC,
         clock: "",
         ratio: Math.min(1, Math.max(0, (hw.cpuTempC - 30) / Math.max(1, criticalTempC - 30))),
-        severity: Model.severity(hw.cpuTempC, warnTempC, criticalTempC)
+        severity: Model.severity(hw.cpuTempC, warnTempC, criticalTempC),
+        critical: hw.cpuTempC >= criticalTempC
       }
     }
 
@@ -344,7 +388,8 @@ Panel {
         tempC: hw.gpuTempC,
         clock: "",
         ratio: Math.min(1, Math.max(0, (hw.gpuTempC - 30) / Math.max(1, criticalTempC - 30))),
-        severity: Model.severity(hw.gpuTempC, warnTempC, criticalTempC)
+        severity: Model.severity(hw.gpuTempC, warnTempC, criticalTempC),
+        critical: hw.gpuTempC >= criticalTempC
       }
     }
 
@@ -364,7 +409,8 @@ Panel {
         // Same object the panel reads, so the bar's fill and colour cannot
         // disagree with the panel's figure for the same machine.
         ratio: hw.ramView && hw.ramView.percent >= 0 ? hw.ramView.percent / 100 : 0,
-        severity: Model.severity(hw.ramView ? hw.ramView.percent : -1, warnPercent, criticalPercent)
+        severity: Model.severity(hw.ramView ? hw.ramView.percent : -1, warnPercent, criticalPercent),
+        critical: !!hw.ramView && hw.ramView.percent >= criticalPercent
       }
     }
 
@@ -402,7 +448,7 @@ Panel {
       if (cells[i].key === key) return cells[i]
     // A cell just switched off can read once more before its delegate goes.
     return { key: key, label: "", icon: "", iconRotation: 0, value: "", pad: "", slotted: false,
-             temp: "", tempC: -1, clock: "", ratio: 0, severity: 0 }
+             temp: "", tempC: -1, clock: "", ratio: 0, severity: 0, critical: false }
   }
 
   // ---------------------------------------------------------------- tooltip
@@ -641,6 +687,12 @@ Panel {
 
       readonly property bool isTempCell: group.cellData.key === "cpu-temp" || group.cellData.key === "gpu-temp"
 
+      // At or past the critical threshold the colour alone must not be the cue:
+      // the warm end is a colour, and a colour can be lost on a surface the
+      // theme never checked. The rule under the group and the underlined figure
+      // below are shapes, and they survive equal colours.
+      readonly property bool critical: group.cellData.critical === true
+
       TextMetrics {
         id: glyphMetrics
         font.family: root.fontFamily
@@ -657,6 +709,20 @@ Panel {
         visible: !root.labelled
         width: visible ? Math.max(1, Math.ceil(inkWidth)) : 0
         height: root.contentHeight
+
+        // The cue for the modes that show no figure (compact, full without
+        // values): a rule under the glyph, one pixel of shape, no layout shift.
+        Rectangle {
+          visible: group.critical
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: Math.max(1, Math.round(Style.space(1) / 2))
+          radius: height / 2
+          color: group.isTempCell
+            ? root.tempColor(group.cellData.tempC)
+            : root.warm(root.base, group.cellData.severity)
+        }
 
         OpticalGlyph {
           anchors.fill: parent
@@ -737,6 +803,7 @@ Panel {
           font.family: root.fontFamily
           font.pixelSize: root.valueSize
           font.bold: !group.isTempCell
+          font.underline: group.critical
           verticalAlignment: Text.AlignVCenter
           renderType: Text.NativeRendering
           Behavior on color { ColorAnimation { duration: 240 } }
@@ -796,6 +863,7 @@ Panel {
           height: root.contentHeight
           width: Math.max(implicitWidth, root.tempSlot)
           text: group.cellData.temp
+          font.underline: group.cellData.tempC >= root.criticalTempC
           color: root.tempColor(group.cellData.tempC)
           font.family: root.fontFamily
           font.pixelSize: root.valueSize
