@@ -377,23 +377,42 @@ function gpuMemory(vramUsed, vramTotal, gttUsed, gttTotal) {
   return { usedBytes: Math.max(0, vramUsed) + shared, totalBytes: vramTotal + gttTotal }
 }
 
+// The GPU's shared (GTT) window as "used / totalG", the one figure both the
+// bar tooltip and the panel's "Shared" row print. -1 means the driver does not
+// report usage, which is not the same as zero: the usage side becomes a dash
+// while the window still shows what it is. formatGib already renders a
+// negative as "–", so the unknown value is passed through, never clamped to 0.
+function formatSharedMemory(usedBytes, totalBytes) {
+  return formatGib(gibFromBytes(usedBytes)) + " / " + formatGib(gibFromBytes(totalBytes)) + "G"
+}
+
 // RAM as the owner counts it. Without shared GPU memory this is /proc/meminfo
 // unchanged. With it, the total is the installed RAM (MemTotal misses what the
 // BIOS carve-out and firmware reserve), "used" is everything apps cannot have
 // (installed - MemAvailable), and the GPU's share (carve-out + GTT in use) is
 // split out so the two parts add up to used. Falls back to MemTotal when the
 // installed size is unknown or smaller than MemTotal.
-function ramBreakdown(mem, installedBytes, vramTotalBytes, gttUsedBytes, shared) {
+//
+// This is the one object everything reads RAM from (Widget.qml's cell and
+// tooltip included), so a machine cannot show two totals or two percentages.
+function ramBreakdown(mem, installedBytes, vramTotalBytes, gttUsedBytes, gttTotalBytes, shared) {
   if (!mem) return null
   if (!shared) {
     return { shared: false, totalKib: mem.totalKib, usedKib: mem.usedKib,
-             cpuKib: mem.usedKib, gpuKib: 0, percent: mem.percent }
+             availableKib: mem.availableKib, cpuKib: mem.usedKib, gpuKib: 0,
+             percent: mem.percent }
   }
   var installedKib = installedBytes > 0 ? installedBytes / 1024 : 0
   var total = Math.max(mem.totalKib, installedKib)
   var used = clamp(total - mem.availableKib, 0, total)
-  var gpu = clamp((Math.max(0, vramTotalBytes) + Math.max(0, gttUsedBytes)) / 1024, 0, used)
-  return { shared: true, totalKib: total, usedKib: used, cpuKib: used - gpu, gpuKib: gpu,
+  // Same clamp as gpuMemory: usage can never exceed the window it is measured
+  // in, and no window (-1) or unknown usage (-1) contributes nothing. Without
+  // it the GPU share could read larger than the "Shared" figure shown beside
+  // it, since that one is clamped and this one was not.
+  var gtt = gttTotalBytes > 0 ? Math.max(0, Math.min(gttUsedBytes, gttTotalBytes)) : 0
+  var gpu = clamp((Math.max(0, vramTotalBytes) + gtt) / 1024, 0, used)
+  return { shared: true, totalKib: total, usedKib: used, availableKib: mem.availableKib,
+           cpuKib: used - gpu, gpuKib: gpu,
            percent: total > 0 ? clamp(100 * used / total, 0, 100) : 0 }
 }
 

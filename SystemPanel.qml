@@ -952,7 +952,7 @@ KeyboardPanel {
                 Text {
                   textFormat: Text.PlainText
                   text: hw.ramView ? (root.ramUsedText + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G (" + Math.round(hw.ramView.percent) + "%)") : "–"
-                  color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
+                  color: root.warm(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
@@ -966,12 +966,18 @@ KeyboardPanel {
                 color: Qt.rgba(root.baseColor.r, root.baseColor.g, root.baseColor.b, 0.12)
 
                 Rectangle {
+                  id: ramCpuSegment
                   anchors.left: parent.left
                   anchors.top: parent.top
                   anchors.bottom: parent.bottom
                   radius: parent.radius
-                  color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
-                  width: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
+                  // Settled width, before the animation: the GPU segment below
+                  // is positioned against this, not against the animated width
+                  // it is still travelling to, so one tick lays out once
+                  // instead of the two segments chasing each other.
+                  readonly property real settledWidth: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
+                  color: root.warm(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
+                  width: settledWidth
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
 
@@ -982,7 +988,7 @@ KeyboardPanel {
                   anchors.bottom: parent.bottom
                   radius: parent.radius
                   color: root.gpuShareColor
-                  x: parent.children[0].width
+                  x: ramCpuSegment.settledWidth
                   width: hw.ramView && hw.ramView.totalKib > 0 ? Math.min(parent.width - x, parent.width * (hw.ramView.gpuKib / hw.ramView.totalKib)) : 0
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
@@ -1346,7 +1352,7 @@ KeyboardPanel {
               InfoPair {
                 width: (parent.width - parent.spacing) / 2
                 label: "Shared"
-                value: Model.formatGib(Model.gibFromBytes(Math.max(0, hw.gpuGttUsedBytes))) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuGttTotalBytes)) + "G"
+                value: Model.formatSharedMemory(hw.gpuGttUsedBytes, hw.gpuGttTotalBytes)
               }
             }
           }

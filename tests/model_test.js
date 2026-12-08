@@ -108,6 +108,13 @@ assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, -1, 52 * GIB), { usedBytes: 2 * GIB
 assert.deepEqual(gpuMemory(6 * GIB, 8 * GIB, -1, -1), { usedBytes: 6 * GIB, totalBytes: 8 * GIB })
 assert.deepEqual(gpuMemory(-1, -1, 5 * GIB, 8 * GIB), { usedBytes: -1, totalBytes: -1 })
 
+// The Shared line is the same figure in the bar tooltip and in the panel, and
+// unknown usage (-1) is a dash, never a zero: "0 / 15G" would be a reading.
+assert.equal(formatSharedMemory(1.5 * GIB, 15.4 * GIB), "1.5 / 15G")
+assert.equal(formatSharedMemory(-1, 15.4 * GIB), "– / 15G")
+assert.equal(formatSharedMemory(0, 15.4 * GIB), "0 / 15G")
+assert.equal(formatSharedMemory(-1, -1), "– / –G")
+
 console.log("model tests passed")
 
 // installedBytes from hw-probe must survive parseProbe; junk is dropped.
@@ -119,7 +126,7 @@ assert.equal(parseProbe("").installedRamBytes, 0)
 // ramBreakdown: this laptop (64 GiB installed, MemTotal 61 GiB, 2 GiB carve-out, 28 GiB GTT in use).
 const GiB = 1024 * 1024 * 1024
 const aptMem = parseMemory("MemTotal: " + 61 * 1024 * 1024 + " kB\nMemAvailable: " + 11 * 1024 * 1024 + " kB\n")
-const apuRam = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 28 * GiB, true)
+const apuRam = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 28 * GiB, 52 * GiB, true)
 assert.equal(apuRam.shared, true)
 assert.equal(apuRam.totalKib, 64 * 1024 * 1024)
 assert.equal(apuRam.usedKib, 53 * 1024 * 1024)
@@ -127,21 +134,40 @@ assert.equal(apuRam.gpuKib, 30 * 1024 * 1024)
 assert.equal(apuRam.cpuKib, 23 * 1024 * 1024)
 assert.equal(apuRam.cpuKib + apuRam.gpuKib, apuRam.usedKib)
 assert.ok(Math.abs(apuRam.percent - 100 * 53 / 64) < 1e-9)
+// ramView is the one source of truth for RAM, so it carries the "available"
+// figure the bar's free/available formats print.
+assert.equal(apuRam.availableKib, aptMem.availableKib)
+// The shared window is clamped the way gpuMemory clamps it: usage cannot
+// exceed the window, or the GPU share would beat the "Shared" figure shown
+// beside it (60 GiB reported in a 52 GiB window is 52 GiB). Used memory is
+// roomy here so the window clamp, not the used-memory clamp, is what is
+// measured: 2 GiB carve-out + 52 GiB window = 54 GiB, not 2 + 60.
+const roomyMem = parseMemory("MemTotal: " + 61 * 1024 * 1024 + " kB\nMemAvailable: " + 5 * 1024 * 1024 + " kB\n")
+const overGtt = ramBreakdown(roomyMem, 64 * GiB, 2 * GiB, 60 * GiB, 52 * GiB, true)
+assert.equal(overGtt.usedKib, 59 * 1024 * 1024)
+assert.equal(overGtt.gpuKib, 54 * 1024 * 1024)
+// Unknown usage (-1) contributes the carve-out only, never a negative.
+const unknownGtt = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, -1, 52 * GiB, true)
+assert.equal(unknownGtt.gpuKib, 2 * 1024 * 1024)
+// No window at all (-1 total): nothing shared to charge, carve-out only.
+const noWindow = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 5 * GiB, -1, true)
+assert.equal(noWindow.gpuKib, 2 * 1024 * 1024)
 // GPU share larger than used memory is clamped: nothing negative.
-const clamped = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 60 * GiB, true)
+const clamped = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 60 * GiB, 52 * GiB, true)
 assert.equal(clamped.cpuKib, 0)
 assert.equal(clamped.gpuKib, clamped.usedKib)
 // Missing installed RAM falls back to MemTotal.
-const noDmi = ramBreakdown(aptMem, 0, 2 * GiB, 28 * GiB, true)
+const noDmi = ramBreakdown(aptMem, 0, 2 * GiB, 28 * GiB, 52 * GiB, true)
 assert.equal(noDmi.totalKib, 61 * 1024 * 1024)
 assert.equal(noDmi.usedKib, 50 * 1024 * 1024)
 // Discrete GPU / no shared memory: exactly /proc/meminfo, installed RAM ignored.
-const discrete = ramBreakdown(aptMem, 64 * GiB, 8 * GiB, -1, false)
+const discrete = ramBreakdown(aptMem, 64 * GiB, 8 * GiB, -1, -1, false)
 assert.equal(discrete.shared, false)
 assert.equal(discrete.totalKib, aptMem.totalKib)
 assert.equal(discrete.usedKib, aptMem.usedKib)
+assert.equal(discrete.availableKib, aptMem.availableKib)
 assert.equal(discrete.percent, aptMem.percent)
-assert.equal(ramBreakdown(null, 0, 0, 0, true), null)
+assert.equal(ramBreakdown(null, 0, 0, 0, 0, true), null)
 
 // splitForDisplay: displayed CPU + GPU always equal displayed used, exactly.
 {

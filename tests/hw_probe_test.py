@@ -72,41 +72,130 @@ class TestNvidiaDiscoveryBound(unittest.TestCase):
 
 
 class TestSharedGpuMemory(unittest.TestCase):
-    """hw-probe adds GTT paths for an integrated amdgpu, never for a discrete card."""
+    """hw-probe adds GTT paths only for a card it can prove is an APU.
+
+    Everything it cannot prove is treated as discrete: a false "discrete"
+    leaves the readout where it was before shared memory was counted, a false
+    "integrated" adds system RAM to a card's own VRAM and charges the RAM
+    breakdown a share the GPU never took (henrygd/beszel#2682: an RX 5700 XT
+    reports 8 GiB VRAM and 15.4 GiB GTT).
+
+    The classification is driven by the CPU package (/proc/cpuinfo names its
+    integrated Radeon graphics) plus the absence of a VRAM vendor on the card
+    plus that card being the only vendor-less amdgpu in the tree. Both paths
+    the probe reads are redirected through the HW_PROBE_TEST gate, so these
+    fixtures never touch the real DRM tree.
+    """
 
     GIB = 1 << 30
+    APU_CPUINFO = "model name\t: AMD Ryzen 7 7735HS with Radeon Graphics\n"
+    DISCRETE_CPUINFO = "model name\t: AMD Ryzen 7 3700X 8-Core Processor\n"
 
-    def _probe(self, vram, gtt, vendor):
+    def _probe(self, cards, cpuinfo=None, override=None, test_mode=True):
+        """Run hw-probe against a fake DRM tree.
+
+        cards is a list of {"vram": bytes, "gtt": bytes, "vendor": bool}.
+        """
         with tempfile.TemporaryDirectory(prefix="hwprobedrm") as d:
-            dev = os.path.join(d, "card0", "device")
-            os.makedirs(dev)
-            files = {"uevent": "DRIVER=amdgpu\n", "gpu_busy_percent": "3\n",
-                     "mem_info_vram_total": "%d\n" % vram, "mem_info_vram_used": "1\n",
-                     "mem_info_gtt_total": "%d\n" % gtt, "mem_info_gtt_used": "1\n"}
-            if vendor:
-                files["mem_info_vram_vendor"] = "samsung\n"
-            for name, text in files.items():
-                with open(os.path.join(dev, name), "w") as f:
-                    f.write(text)
-            env = dict(os.environ, HW_PROBE_DRM_ROOT=d)
+            for index, card in enumerate(cards):
+                dev = os.path.join(d, "card%d" % index, "device")
+                os.makedirs(dev)
+                files = {"uevent": "DRIVER=amdgpu\n", "gpu_busy_percent": "3\n",
+                         "mem_info_vram_total": "%d\n" % card["vram"],
+                         "mem_info_vram_used": "1\n",
+                         "mem_info_gtt_total": "%d\n" % card["gtt"],
+                         "mem_info_gtt_used": "1\n"}
+                if card.get("vendor"):
+                    files["mem_info_vram_vendor"] = "samsung\n"
+                for name, text in files.items():
+                    with open(os.path.join(dev, name), "w") as f:
+                        f.write(text)
+            cpuinfo_path = os.path.join(d, "cpuinfo")
+            with open(cpuinfo_path, "w") as f:
+                f.write(self.DISCRETE_CPUINFO if cpuinfo is None else cpuinfo)
+
+            env = dict(os.environ)
+            env.pop("HW_PROBE_GPU_MEMORY", None)
+            if test_mode:
+                env["HW_PROBE_TEST"] = "1"
+            env["HW_PROBE_DRM_ROOT"] = d
+            env["HW_PROBE_CPUINFO"] = cpuinfo_path
+            if override is not None:
+                env["HW_PROBE_GPU_MEMORY"] = override
             out = subprocess.run([PROBE], env=env, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, timeout=15, check=True).stdout
             gpus = json.loads(out.decode())["gpus"]
-            return [g for g in gpus if g.get("kind") == "amdgpu"][0]
+            return [g for g in gpus if g.get("kind") == "amdgpu"]
 
     def test_apu_reports_gtt(self):
-        g = self._probe(2 * self.GIB, 52 * self.GIB, vendor=False)
-        self.assertTrue(g["gttTotalPath"].endswith("mem_info_gtt_total"))
-        self.assertTrue(g["gttUsedPath"].endswith("mem_info_gtt_used"))
+        gpus = self._probe([{"vram": 512 << 20, "gtt": 15 * self.GIB}],
+                           cpuinfo=self.APU_CPUINFO)
+        self.assertEqual(len(gpus), 1)
+        self.assertTrue(gpus[0]["gttTotalPath"].endswith("mem_info_gtt_total"))
+        self.assertTrue(gpus[0]["gttUsedPath"].endswith("mem_info_gtt_used"))
 
     def test_discrete_with_vendor_has_no_gtt(self):
-        g = self._probe(16 * self.GIB, 32 * self.GIB, vendor=True)
-        self.assertNotIn("gttTotalPath", g)
+        gpus = self._probe([{"vram": 16 * self.GIB, "gtt": 32 * self.GIB, "vendor": True}],
+                           cpuinfo=self.APU_CPUINFO)
+        self.assertNotIn("gttTotalPath", gpus[0])
 
-    def test_discrete_without_vendor_and_gtt_not_larger_has_no_gtt(self):
-        g = self._probe(8 * self.GIB, 8 * self.GIB, vendor=False)
-        self.assertNotIn("gttTotalPath", g)
-        self.assertIn("vramTotalPath", g)
+    def test_discrete_without_vendor_and_larger_gtt_is_dedicated(self):
+        # RX 5700 XT, the card from henrygd/beszel#2682: 8176 MiB VRAM,
+        # 15722 MiB GTT, and no mem_info_vram_vendor. GTT is larger than VRAM
+        # and must still not be folded in: the CPU has no integrated graphics.
+        gpus = self._probe([{"vram": 8573157376, "gtt": 16486469632}])
+        self.assertEqual(len(gpus), 1)
+        self.assertNotIn("gttTotalPath", gpus[0])
+        self.assertNotIn("gttUsedPath", gpus[0])
+        self.assertIn("vramTotalPath", gpus[0])
+        self.assertIn("vramUsedPath", gpus[0])
+
+    def test_two_vendorless_cards_are_both_dedicated(self):
+        # A hybrid board where the discrete card also reports no vendor: the
+        # probe cannot tell which card is the APU, so it claims neither.
+        gpus = self._probe([{"vram": 512 << 20, "gtt": 15 * self.GIB},
+                            {"vram": 8 * self.GIB, "gtt": 15 * self.GIB}],
+                           cpuinfo=self.APU_CPUINFO)
+        self.assertEqual(len(gpus), 2)
+        for gpu in gpus:
+            self.assertNotIn("gttTotalPath", gpu)
+
+    def test_override_forces_integrated(self):
+        gpus = self._probe([{"vram": 8 * self.GIB, "gtt": 15 * self.GIB, "vendor": True}],
+                           override="integrated")
+        self.assertIn("gttTotalPath", gpus[0])
+
+    def test_override_forces_discrete(self):
+        gpus = self._probe([{"vram": 512 << 20, "gtt": 15 * self.GIB}],
+                           cpuinfo=self.APU_CPUINFO, override="discrete")
+        self.assertNotIn("gttTotalPath", gpus[0])
+
+    def test_unknown_override_value_falls_back_to_evidence(self):
+        gpus = self._probe([{"vram": 512 << 20, "gtt": 15 * self.GIB}],
+                           cpuinfo=self.APU_CPUINFO, override="maybe")
+        self.assertIn("gttTotalPath", gpus[0])
+
+    def test_drm_root_is_inert_without_the_test_flag(self):
+        # The redirection is a test hook, not a control surface: with the gate
+        # closed the probe must scan the real tree, whatever the environment
+        # says, so a substituted tree cannot emit /proc/<pid>/root/... paths
+        # that pass Model.js's textual allow-list.
+        with tempfile.TemporaryDirectory(prefix="hwprobedrm") as d:
+            dev = os.path.join(d, "card0", "device")
+            os.makedirs(dev)
+            with open(os.path.join(dev, "uevent"), "w") as f:
+                f.write("DRIVER=amdgpu\n")
+            with open(os.path.join(dev, "gpu_busy_percent"), "w") as f:
+                f.write("3\n")
+            with open(os.path.join(dev, "mem_info_vram_total"), "w") as f:
+                f.write("%d\n" % (8 * self.GIB))
+            env = dict(os.environ)
+            env.pop("HW_PROBE_TEST", None)
+            env["HW_PROBE_DRM_ROOT"] = d
+            out = subprocess.run([PROBE], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=15, check=True).stdout
+            json.loads(out.decode())
+            self.assertNotIn(d, out.decode())
 
 
 class TestInstalledRam(unittest.TestCase):

@@ -84,7 +84,6 @@ Item {
   property var load: null
 
   property var memory: null
-  readonly property real memPercent: memory ? memory.percent : -1
 
   property real gpuPercent: -1
   property real gpuTempC: -1
@@ -100,8 +99,11 @@ Item {
   readonly property bool gpuMemShared: gpuGttTotalBytes > 0 && gpuVramTotalBytes > 0
   readonly property var gpuMem: Model.gpuMemory(gpuVramUsedBytes, gpuVramTotalBytes, gpuGttUsedBytes, gpuGttTotalBytes)
   // RAM as installed, with the GPU's share split out; see Model.ramBreakdown.
+  // The bar, the tooltip and the panel all read this object, so one machine
+  // cannot show two RAM totals or two percentages.
   readonly property var ramView: Model.ramBreakdown(memory, probe.installedRamBytes,
-                                                    gpuVramTotalBytes, gpuGttUsedBytes, gpuMemShared)
+                                                    gpuVramTotalBytes, gpuGttUsedBytes,
+                                                    gpuGttTotalBytes, gpuMemShared)
   readonly property real gpuVramPercent: gpuMem.totalBytes > 0
     ? Model.clamp(100 * gpuMem.usedBytes / gpuMem.totalBytes, 0, 100) : -1
 

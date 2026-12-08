@@ -272,6 +272,14 @@ probe.
 An NVIDIA card is the exception: it reports none of this through sysfs, so it
 is polled through `nvidia-smi` on the same interval.
 
+Shared system memory is counted only for a card `hw-probe` can prove is an
+APU — the CPU package names integrated Radeon graphics, the card reports no
+VRAM vendor, and it is the only vendor-less amdgpu card in the tree. Every
+other card is treated as discrete, which under-reports a share rather than
+inflating a card with system RAM it does not own (`hw-probe`'s head comment has
+the full reasoning). If your machine is classified the wrong way, set
+`HW_PROBE_GPU_MEMORY=integrated` or `=discrete` in the shell's environment.
+
 With several cards installed, `gpu: "auto"` (the default) shows the card
 driving the most connected displays — so on a hybrid desktop with a headless
 iGPU and a discrete card behind the monitors, the readings follow the card you
