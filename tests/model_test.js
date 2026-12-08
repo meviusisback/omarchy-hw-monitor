@@ -31,6 +31,17 @@ const parsed = parseProbe(JSON.stringify({
 }))
 assert.equal(parsed.gpus[0].connectedOutputs, 3)
 
+// Shared-memory (GTT) paths from hw-probe must survive parseProbe's allow-list.
+const apu = parseProbe(JSON.stringify({
+  cpu: {},
+  gpus: [{ kind: "amdgpu", card: "card1",
+           vramTotalPath: "/sys/class/drm/card1/device/mem_info_vram_total",
+           gttUsedPath: "/sys/class/drm/card1/device/mem_info_gtt_used",
+           gttTotalPath: "/sys/class/drm/card1/device/mem_info_gtt_total" }]
+}))
+assert.equal(apu.gpus[0].gttUsedPath, "/sys/class/drm/card1/device/mem_info_gtt_used")
+assert.equal(apu.gpus[0].gttTotalPath, "/sys/class/drm/card1/device/mem_info_gtt_total")
+
 const nvidia0 = { kind: "nvidia", card: "card1", index: 0, connectedOutputs: 3 }
 const nvidia1 = { kind: "nvidia", card: "card2", index: 1, connectedOutputs: 1 }
 assert.equal(pickGpu([nvidia0, nvidia1], "busiest", 1), nvidia1)
@@ -89,4 +100,110 @@ assert.equal(steadyGpuTemp("asahi", 2.2, 53.9, 1000, 1001 + gpuTempHoldMs), -1)
 assert.equal(steadyGpuTemp("asahi", 48, 53.9, 1000, 99999), 48)
 assert.equal(steadyGpuTemp("amdgpu", 2.2, 53.9, 1000, 1000), 2.2)
 
+// Integrated GPU: carve-out and shared GTT add up; discrete (gtt -1) is untouched.
+const GIB = 1073741824
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, 28 * GIB, 52 * GIB), { usedBytes: 30 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, 60 * GIB, 52 * GIB), { usedBytes: 54 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(2 * GIB, 2 * GIB, -1, 52 * GIB), { usedBytes: 2 * GIB, totalBytes: 54 * GIB })
+assert.deepEqual(gpuMemory(6 * GIB, 8 * GIB, -1, -1), { usedBytes: 6 * GIB, totalBytes: 8 * GIB })
+assert.deepEqual(gpuMemory(-1, -1, 5 * GIB, 8 * GIB), { usedBytes: -1, totalBytes: -1 })
+
+// The Shared line is the same figure in the bar tooltip and in the panel, and
+// unknown usage (-1) is a dash, never a zero: "0 / 15G" would be a reading.
+assert.equal(formatSharedMemory(1.5 * GIB, 15.4 * GIB), "1.5 / 15G")
+assert.equal(formatSharedMemory(-1, 15.4 * GIB), "– / 15G")
+assert.equal(formatSharedMemory(0, 15.4 * GIB), "0 / 15G")
+assert.equal(formatSharedMemory(-1, -1), "– / –G")
+
 console.log("model tests passed")
+
+// installedBytes from hw-probe must survive parseProbe; junk is dropped.
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [], memory: { installedBytes: 68719476736 } })).installedRamBytes, 68719476736)
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [] })).installedRamBytes, 0)
+assert.equal(parseProbe(JSON.stringify({ cpu: {}, gpus: [], memory: { installedBytes: "x" } })).installedRamBytes, 0)
+assert.equal(parseProbe("").installedRamBytes, 0)
+
+// ramBreakdown: this laptop (64 GiB installed, MemTotal 61 GiB, 2 GiB carve-out, 28 GiB GTT in use).
+const GiB = 1024 * 1024 * 1024
+const aptMem = parseMemory("MemTotal: " + 61 * 1024 * 1024 + " kB\nMemAvailable: " + 11 * 1024 * 1024 + " kB\n")
+const apuRam = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 28 * GiB, 52 * GiB, true)
+assert.equal(apuRam.shared, true)
+assert.equal(apuRam.totalKib, 64 * 1024 * 1024)
+assert.equal(apuRam.usedKib, 53 * 1024 * 1024)
+assert.equal(apuRam.gpuKib, 30 * 1024 * 1024)
+assert.equal(apuRam.cpuKib, 23 * 1024 * 1024)
+assert.equal(apuRam.cpuKib + apuRam.gpuKib, apuRam.usedKib)
+assert.ok(Math.abs(apuRam.percent - 100 * 53 / 64) < 1e-9)
+// ramView is the one source of truth for RAM, so it carries the "available"
+// figure the bar's free/available formats print.
+assert.equal(apuRam.availableKib, aptMem.availableKib)
+// The shared window is clamped the way gpuMemory clamps it: usage cannot
+// exceed the window, or the GPU share would beat the "Shared" figure shown
+// beside it (60 GiB reported in a 52 GiB window is 52 GiB). Used memory is
+// roomy here so the window clamp, not the used-memory clamp, is what is
+// measured: 2 GiB carve-out + 52 GiB window = 54 GiB, not 2 + 60.
+const roomyMem = parseMemory("MemTotal: " + 61 * 1024 * 1024 + " kB\nMemAvailable: " + 5 * 1024 * 1024 + " kB\n")
+const overGtt = ramBreakdown(roomyMem, 64 * GiB, 2 * GiB, 60 * GiB, 52 * GiB, true)
+assert.equal(overGtt.usedKib, 59 * 1024 * 1024)
+assert.equal(overGtt.gpuKib, 54 * 1024 * 1024)
+// Unknown usage (-1) contributes the carve-out only, never a negative.
+const unknownGtt = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, -1, 52 * GiB, true)
+assert.equal(unknownGtt.gpuKib, 2 * 1024 * 1024)
+// No window at all (-1 total): nothing shared to charge, carve-out only.
+const noWindow = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 5 * GiB, -1, true)
+assert.equal(noWindow.gpuKib, 2 * 1024 * 1024)
+// GPU share larger than used memory is clamped: nothing negative.
+const clamped = ramBreakdown(aptMem, 64 * GiB, 2 * GiB, 60 * GiB, 52 * GiB, true)
+assert.equal(clamped.cpuKib, 0)
+assert.equal(clamped.gpuKib, clamped.usedKib)
+// Missing installed RAM falls back to MemTotal.
+const noDmi = ramBreakdown(aptMem, 0, 2 * GiB, 28 * GiB, 52 * GiB, true)
+assert.equal(noDmi.totalKib, 61 * 1024 * 1024)
+assert.equal(noDmi.usedKib, 50 * 1024 * 1024)
+// Discrete GPU / no shared memory: exactly /proc/meminfo, installed RAM ignored.
+const discrete = ramBreakdown(aptMem, 64 * GiB, 8 * GiB, -1, -1, false)
+assert.equal(discrete.shared, false)
+assert.equal(discrete.totalKib, aptMem.totalKib)
+assert.equal(discrete.usedKib, aptMem.usedKib)
+assert.equal(discrete.availableKib, aptMem.availableKib)
+assert.equal(discrete.percent, aptMem.percent)
+assert.equal(ramBreakdown(null, 0, 0, 0, 0, true), null)
+
+// splitForDisplay: displayed CPU + GPU always equal displayed used, exactly.
+{
+  const num = (t) => parseFloat(t)
+  let n = 0
+  const check = (used, gpu) => {
+    n++
+    const r = splitForDisplay(used, gpu)
+    const tenths = used < 10
+    const step = tenths ? 0.1 : 1
+    const scale = tenths ? 10 : 1
+    assert.equal(Math.round(num(r.cpu) * scale) + Math.round(num(r.gpu) * scale), Math.round(num(r.used) * scale), `${used}/${gpu}`)
+    const g = Math.min(used, gpu)
+    assert.ok(Math.abs(num(r.used) - used) <= step / 2 + 1e-9, `used ${used}`)
+    assert.ok(Math.abs(num(r.gpu) - g) <= step + 1e-9, `gpu ${used}/${gpu}`)
+    assert.ok(Math.abs(num(r.cpu) - (used - g)) <= step + 1e-9, `cpu ${used}/${gpu}`)
+    assert.ok(num(r.cpu) >= 0 && num(r.gpu) >= 0)
+    assert.equal(r.cpu.includes("."), tenths)
+    assert.equal(r.gpu.includes("."), tenths)
+    assert.equal(r.used.includes("."), tenths)
+  }
+  // used 0..128G in 0.01G steps; GPU every 0.01G up to 12G, then every 0.37G, always through used+0.5G
+  for (let u = 0; u <= 12800; u++) {
+    const gStep = u <= 1300 ? 1 : 37
+    for (let g = 0; g <= u + 50; g += gStep) check(u / 100, g / 100)
+    check(u / 100, u / 100)
+  }
+  // full 0.01G resolution for GPU over the whole 0..128G range for a spread of used values
+  for (let u = 0; u <= 12800; u += 97) for (let g = 0; g <= 12800; g++) check(u / 100, g / 100)
+  console.log("splitForDisplay sweep cases:", n)
+  assert.ok(n > 1000000)
+  assert.deepEqual(splitForDisplay(9.6, 4.6), { used: "9.6", cpu: "5.0", gpu: "4.6" })
+  assert.deepEqual(splitForDisplay(55, 30.4), { used: "55", cpu: "25", gpu: "30" })
+  assert.deepEqual(splitForDisplay(55.4, 30.5), { used: "55", cpu: "24", gpu: "31" })
+  assert.deepEqual(splitForDisplay(9.96, 4.04), { used: "10.0", cpu: "6.0", gpu: "4.0" })
+  assert.deepEqual(splitForDisplay(20, 30), { used: "20", cpu: "0", gpu: "20" })
+  assert.deepEqual(splitForDisplay(0, 0), { used: "0.0", cpu: "0.0", gpu: "0.0" })
+  assert.deepEqual(splitForDisplay(12, 0), { used: "12", cpu: "12", gpu: "0" })
+}

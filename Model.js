@@ -88,7 +88,7 @@ function clamp(value, min, max) {
 // untrusted anyway: keep only known keys with expected types, and accept a
 // sensor path only when it lives under /sys or /proc.
 function parseProbe(raw) {
-  var empty = { ok: false, cpu: { model: "CPU", cores: 0, threads: 0 }, gpus: [] }
+  var empty = { ok: false, cpu: { model: "CPU", cores: 0, threads: 0 }, gpus: [], installedRamBytes: 0 }
   var text = String(raw || "").trim()
   if (text === "") return empty
   try {
@@ -109,7 +109,7 @@ function parseProbe(raw) {
     var rawGpus = parsed.gpus instanceof Array ? parsed.gpus : []
     var PATH_KEYS = ["busyPath", "vramUsedPath", "vramTotalPath", "tempPath",
                      "powerPath", "fanPath", "clockPath", "idlePath",
-                     "clockMhzPath", "pmStatusPath"]
+                     "clockMhzPath", "pmStatusPath", "gttUsedPath", "gttTotalPath"]
     for (var i = 0; i < rawGpus.length; i++) {
       var g = rawGpus[i]
       if (!g || typeof g !== "object") continue
@@ -135,7 +135,10 @@ function parseProbe(raw) {
       }
       gpus.push(gpu)
     }
-    return { ok: true, cpu: cpu, gpus: gpus }
+    var rawMem = parsed.memory && typeof parsed.memory === "object" ? parsed.memory : {}
+    var installed = Math.floor(toNumberSafe(rawMem.installedBytes, 0))
+    return { ok: true, cpu: cpu, gpus: gpus,
+             installedRamBytes: installed > 0 && installed < 1e15 ? installed : 0 }
   } catch (e) {
     return empty
   }
@@ -364,6 +367,55 @@ function gibFromKib(kib) {
   return kib / KIB_PER_GIB
 }
 
+// GPU memory as one figure. An integrated GPU (the probe supplies GTT paths
+// only for those) works mostly in system RAM, so its dedicated carve-out and
+// its shared GTT window add up; a discrete card passes gtt = -1 and gets its
+// VRAM back unchanged.
+function gpuMemory(vramUsed, vramTotal, gttUsed, gttTotal) {
+  if (!(vramTotal > 0) || !(gttTotal > 0)) return { usedBytes: vramUsed, totalBytes: vramTotal }
+  var shared = gttUsed >= 0 ? Math.min(gttUsed, gttTotal) : 0
+  return { usedBytes: Math.max(0, vramUsed) + shared, totalBytes: vramTotal + gttTotal }
+}
+
+// The GPU's shared (GTT) window as "used / totalG", the one figure both the
+// bar tooltip and the panel's "Shared" row print. -1 means the driver does not
+// report usage, which is not the same as zero: the usage side becomes a dash
+// while the window still shows what it is. formatGib already renders a
+// negative as "–", so the unknown value is passed through, never clamped to 0.
+function formatSharedMemory(usedBytes, totalBytes) {
+  return formatGib(gibFromBytes(usedBytes)) + " / " + formatGib(gibFromBytes(totalBytes)) + "G"
+}
+
+// RAM as the owner counts it. Without shared GPU memory this is /proc/meminfo
+// unchanged. With it, the total is the installed RAM (MemTotal misses what the
+// BIOS carve-out and firmware reserve), "used" is everything apps cannot have
+// (installed - MemAvailable), and the GPU's share (carve-out + GTT in use) is
+// split out so the two parts add up to used. Falls back to MemTotal when the
+// installed size is unknown or smaller than MemTotal.
+//
+// This is the one object everything reads RAM from (Widget.qml's cell and
+// tooltip included), so a machine cannot show two totals or two percentages.
+function ramBreakdown(mem, installedBytes, vramTotalBytes, gttUsedBytes, gttTotalBytes, shared) {
+  if (!mem) return null
+  if (!shared) {
+    return { shared: false, totalKib: mem.totalKib, usedKib: mem.usedKib,
+             availableKib: mem.availableKib, cpuKib: mem.usedKib, gpuKib: 0,
+             percent: mem.percent }
+  }
+  var installedKib = installedBytes > 0 ? installedBytes / 1024 : 0
+  var total = Math.max(mem.totalKib, installedKib)
+  var used = clamp(total - mem.availableKib, 0, total)
+  // Same clamp as gpuMemory: usage can never exceed the window it is measured
+  // in, and no window (-1) or unknown usage (-1) contributes nothing. Without
+  // it the GPU share could read larger than the "Shared" figure shown beside
+  // it, since that one is clamped and this one was not.
+  var gtt = gttTotalBytes > 0 ? Math.max(0, Math.min(gttUsedBytes, gttTotalBytes)) : 0
+  var gpu = clamp((Math.max(0, vramTotalBytes) + gtt) / 1024, 0, used)
+  return { shared: true, totalKib: total, usedKib: used, availableKib: mem.availableKib,
+           cpuKib: used - gpu, gpuKib: gpu,
+           percent: total > 0 ? clamp(100 * used / total, 0, 100) : 0 }
+}
+
 function gibFromBytes(bytes) {
   return bytes / BYTES_PER_GIB
 }
@@ -375,6 +427,23 @@ function formatGib(gib) {
   if (gib === 0) return "0"
   if (gib < 10) return gib.toFixed(1)
   return String(Math.round(gib))
+}
+
+// Split RAM used into CPU and GPU shares that always add up. One precision for
+// all three, chosen from used (tenths below 10 GiB, whole GiB otherwise); used
+// and GPU are rounded in integer units of that precision and CPU is the
+// difference, so displayed cpu + gpu === displayed used exactly. GPU is clamped
+// to used so CPU never goes negative.
+function splitForDisplay(usedGib, gpuGib) {
+  if (!isFinite(usedGib) || usedGib < 0) return { used: "–", cpu: "–", gpu: "–" }
+  var tenths = usedGib < 10
+  var scale = tenths ? 10 : 1
+  var u = Math.round(usedGib * scale)
+  var g = isFinite(gpuGib) ? Math.min(u, Math.max(0, Math.round(gpuGib * scale))) : 0
+  function fmt(n) {
+    return tenths ? Math.floor(n / 10) + "." + (n % 10) : String(n)
+  }
+  return { used: fmt(u), cpu: fmt(u - g), gpu: fmt(g) }
 }
 
 // One decimal always, for the label mode where the figure is the whole point

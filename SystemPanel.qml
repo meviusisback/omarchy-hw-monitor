@@ -54,6 +54,15 @@ KeyboardPanel {
   readonly property color dimColor: Qt.darker(baseColor, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
+  // Second colour for the GPU's share of RAM: the panel's own foreground,
+  // dimmed, so it reads apart from the accent-coloured CPU share on any theme.
+  readonly property color gpuShareColor: Qt.darker(baseColor, 1.2)
+  readonly property bool ramShared: hw.ramView ? hw.ramView.shared : false
+  // Displayed used/CPU/GPU strings; in shared mode they always add up exactly.
+  readonly property var ramSplit: hw.ramView
+    ? Model.splitForDisplay(Model.gibFromKib(hw.ramView.usedKib), Model.gibFromKib(hw.ramView.gpuKib)) : null
+  readonly property string ramUsedText: ramSplit ? (ramShared ? ramSplit.used : Model.formatGib(Model.gibFromKib(hw.ramView.usedKib))) : "–"
+
   function warm(from, amount) {
     if (!(amount > 0)) return from
     var t = Math.min(1, amount)
@@ -558,19 +567,57 @@ KeyboardPanel {
             fontFamily: root.fontFamily
           }
 
+          Column {
+            width: (parent.width - parent.spacing * 2) / 3
+            spacing: Style.space(2)
+
           Dial {
             id: memDial
-            width: (parent.width - parent.spacing * 2) / 3
+            width: parent.width
             title: "RAM"
-            valueText: hw.memPercent >= 0 ? Math.round(hw.memPercent) + "%" : "–"
-            subText: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.usedKib)) + "/" + Model.formatGib(Model.gibFromKib(hw.memory.totalKib)) + "G") : ""
+            valueText: hw.ramView ? Math.round(hw.ramView.percent) + "%" : "–"
+            subText: hw.ramView ? (root.ramUsedText + "/" + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G") : ""
             subTextColor: root.dimColor
-            ratio: hw.memPercent >= 0 ? hw.memPercent / 100 : 0
+            ratio: hw.ramView ? (root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib : 0
+            secondRatio: hw.ramView && root.ramShared ? hw.ramView.gpuKib / hw.ramView.totalKib : 0
+            secondColor: root.gpuShareColor
             baseColor: root.baseColor
             hotColor: root.hotColor
             accentColor: Commons.Color.accent
-            severity: Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent)
+            severity: hw.ramView ? Model.severity(hw.ramView.percent, root.warnPercent, root.criticalPercent) : 0
             fontFamily: root.fontFamily
+          }
+
+          Row {
+            visible: root.ramShared
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Style.space(8)
+
+            Row {
+              spacing: Style.space(3)
+              Rectangle { width: Style.space(6); height: width; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: Commons.Color.accent }
+              Text {
+                textFormat: Text.PlainText
+                text: "CPU " + (root.ramSplit ? root.ramSplit.cpu : "–") + "G"
+                color: root.dimColor
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+            }
+            Row {
+              spacing: Style.space(3)
+              Rectangle { width: Style.space(6); height: width; radius: width / 2; anchors.verticalCenter: parent.verticalCenter; color: root.gpuShareColor }
+              Text {
+                textFormat: Text.PlainText
+                text: "GPU " + (root.ramSplit ? root.ramSplit.gpu : "–") + "G"
+                color: root.dimColor
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+            }
+          }
           }
 
           Dial {
@@ -904,8 +951,8 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.usedKib)) + " / " + Model.formatGib(Model.gibFromKib(hw.memory.totalKib)) + " GiB (" + Math.round(hw.memPercent) + "%)") : "–"
-                  color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
+                  text: hw.ramView ? (root.ramUsedText + " / " + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G (" + Math.round(hw.ramView.percent) + "%)") : "–"
+                  color: root.warm(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
@@ -919,12 +966,30 @@ KeyboardPanel {
                 color: Qt.rgba(root.baseColor.r, root.baseColor.g, root.baseColor.b, 0.12)
 
                 Rectangle {
+                  id: ramCpuSegment
                   anchors.left: parent.left
                   anchors.top: parent.top
                   anchors.bottom: parent.bottom
                   radius: parent.radius
-                  color: root.warm(root.baseColor, Model.severity(hw.memPercent, root.warnPercent, root.criticalPercent))
-                  width: hw.memPercent >= 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * (hw.memPercent / 100))) : 0
+                  // Settled width, before the animation: the GPU segment below
+                  // is positioned against this, not against the animated width
+                  // it is still travelling to, so one tick lays out once
+                  // instead of the two segments chasing each other.
+                  readonly property real settledWidth: hw.ramView && hw.ramView.totalKib > 0 ? Math.max(parent.height, Math.min(parent.width, parent.width * ((root.ramShared ? hw.ramView.cpuKib : hw.ramView.usedKib) / hw.ramView.totalKib))) : 0
+                  color: root.warm(root.baseColor, Model.severity(hw.ramView ? hw.ramView.percent : -1, root.warnPercent, root.criticalPercent))
+                  width: settledWidth
+                  Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+                }
+
+                // GPU's share of RAM, drawn after the CPU segment.
+                Rectangle {
+                  visible: root.ramShared && width > 0
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  radius: parent.radius
+                  color: root.gpuShareColor
+                  x: ramCpuSegment.settledWidth
+                  width: hw.ramView && hw.ramView.totalKib > 0 ? Math.min(parent.width - x, parent.width * (hw.ramView.gpuKib / hw.ramView.totalKib)) : 0
                   Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
                 }
               }
@@ -941,11 +1006,16 @@ KeyboardPanel {
 
                 InfoPair {
                   label: "Available"
-                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.availableKib)) + " GiB") : "–"
+                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.availableKib)) + "G") : "–"
+                }
+                InfoPair {
+                  visible: root.ramShared
+                  label: "GPU (shared)"
+                  value: root.ramSplit ? (root.ramSplit.gpu + "G") : "–"
                 }
                 InfoPair {
                   label: "Page Cache"
-                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + " GiB") : "–"
+                  value: hw.memory ? (Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + "G") : "–"
                 }
               }
 
@@ -955,11 +1025,11 @@ KeyboardPanel {
 
                 InfoPair {
                   label: "Swap Used"
-                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + " GiB") : "0 GiB"
+                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + "G") : "0G"
                 }
                 InfoPair {
                   label: "Swap Total"
-                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + " GiB") : "None"
+                  value: hw.memory && hw.memory.swapTotalKib > 0 ? (Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + "G") : "None"
                 }
               }
             }
@@ -1108,7 +1178,7 @@ KeyboardPanel {
                       id: procFigs
                       textFormat: Text.PlainText
                       anchors.verticalCenter: parent.verticalCenter
-                      text: Model.formatGib(Model.gibFromKib(modelData.rssKib)) + " GiB \u00b7 CPU " + Math.round(modelData.cpu) + "%"
+                      text: Model.formatGib(Model.gibFromKib(modelData.rssKib)) + "G \u00b7 CPU " + Math.round(modelData.cpu) + "%"
                       color: sevColor
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -1201,7 +1271,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: "VRAM"
+                  text: hw.gpuMemShared ? "Memory (from system RAM)" : "VRAM"
                   color: Qt.darker(root.baseColor, 1.4)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1215,7 +1285,7 @@ KeyboardPanel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuVramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
+                  text: hw.gpuVramTotalBytes > 0 ? (Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + "G (" + Math.round(hw.gpuVramPercent) + "%)") : "–"
                   color: root.warm(root.baseColor, Model.severity(hw.gpuVramPercent, root.warnPercent, root.criticalPercent))
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1265,6 +1335,24 @@ KeyboardPanel {
                 InfoPair { label: "Clock"; value: hw.gpuMhz > 0 ? Model.formatGhz(hw.gpuMhz) : "–" }
                 InfoPair { label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
                 InfoPair { label: "Driver"; value: hw.gpuInfo && hw.gpuInfo.kind ? String(hw.gpuInfo.kind) : "–" }
+              }
+            }
+
+            // Integrated GPU: the two parts of the Memory figure above.
+            Row {
+              width: parent.width
+              spacing: Style.space(16)
+              visible: hw.gpuMemShared
+
+              InfoPair {
+                width: (parent.width - parent.spacing) / 2
+                label: "Dedicated"
+                value: Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + "G"
+              }
+              InfoPair {
+                width: (parent.width - parent.spacing) / 2
+                label: "Shared"
+                value: Model.formatSharedMemory(hw.gpuGttUsedBytes, hw.gpuGttTotalBytes)
               }
             }
           }
@@ -1344,7 +1432,7 @@ KeyboardPanel {
 
                   Text {
                     textFormat: Text.PlainText
-                    text: card.s ? (Model.formatGib(Model.gibFromBytes(card.s.vramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(card.s.vramTotalBytes)) + " GiB (" + Math.round(card.vramPct) + "%)") : "–"
+                    text: card.s ? (Model.formatGib(Model.gibFromBytes(card.s.vramUsedBytes)) + " / " + Model.formatGib(Model.gibFromBytes(card.s.vramTotalBytes)) + "G (" + Math.round(card.vramPct) + "%)") : "–"
                     color: root.warm(root.baseColor, Model.severity(card.vramPct, root.warnPercent, root.criticalPercent))
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption

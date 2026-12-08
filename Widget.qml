@@ -237,12 +237,12 @@ Panel {
   }
 
   function ramText() {
-    if (ramFormat === "percent") return percentText(hw.memPercent)
-    if (!hw.memory) return "–"
+    if (ramFormat === "percent") return percentText(hw.ramView ? hw.ramView.percent : -1)
+    if (!hw.ramView) return "–"
 
-    var usedGib = Model.gibFromKib(hw.memory.usedKib)
-    var totalGib = Model.gibFromKib(hw.memory.totalKib)
-    var availGib = Model.gibFromKib(hw.memory.availableKib)
+    var usedGib = Model.gibFromKib(hw.ramView.usedKib)
+    var totalGib = Model.gibFromKib(hw.ramView.totalKib)
+    var availGib = Model.gibFromKib(hw.ramView.availableKib)
 
     if (ramFormat === "used") {
       return Model.formatGibPrecise(usedGib) + "G"
@@ -361,8 +361,10 @@ Panel {
         temp: "",
         tempC: -1,
         clock: "",
-        ratio: hw.memPercent >= 0 ? hw.memPercent / 100 : 0,
-        severity: Model.severity(hw.memPercent, warnPercent, criticalPercent)
+        // Same object the panel reads, so the bar's fill and colour cannot
+        // disagree with the panel's figure for the same machine.
+        ratio: hw.ramView && hw.ramView.percent >= 0 ? hw.ramView.percent / 100 : 0,
+        severity: Model.severity(hw.ramView ? hw.ramView.percent : -1, warnPercent, criticalPercent)
       }
     }
 
@@ -437,9 +439,13 @@ Panel {
       lines.push(gpu)
       lines.push(String(hw.gpuInfo.name))
       if (hw.gpuVramTotalBytes > 0) {
-        lines.push("VRAM " + Model.formatGib(Model.gibFromBytes(hw.gpuVramUsedBytes)) + " / "
-                   + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + " GiB  ·  "
+        lines.push((hw.gpuMemShared ? "Memory " : "VRAM ") + Model.formatGib(Model.gibFromBytes(hw.gpuMem.usedBytes)) + " / "
+                   + Model.formatGib(Model.gibFromBytes(hw.gpuMem.totalBytes)) + "G  ·  "
                    + Model.formatPercent(hw.gpuVramPercent))
+        if (hw.gpuMemShared) {
+          lines.push("Dedicated " + Model.formatGib(Model.gibFromBytes(hw.gpuVramTotalBytes)) + "G  ·  Shared "
+                     + Model.formatSharedMemory(hw.gpuGttUsedBytes, hw.gpuGttTotalBytes))
+        }
       }
       var extras = []
       if (hw.gpuRpm >= 0) extras.push("Fan " + Model.formatRpm(hw.gpuRpm))
@@ -447,16 +453,21 @@ Panel {
       if (extras.length > 0) lines.push(extras.join("  ·  "))
     }
 
-    if (hw.memory) {
+    // RAM comes from ramView only: the panel reads the same object, so the bar
+    // and the panel cannot show two totals for the same machine. Cache and swap
+    // are meminfo fields ramView does not carry, and nothing else shows them.
+    if (hw.ramView) {
       lines.push("")
-      lines.push("RAM  " + Model.formatGib(Model.gibFromKib(hw.memory.usedKib)) + " / "
-                 + Model.formatGib(Model.gibFromKib(hw.memory.totalKib)) + " GiB  ·  "
-                 + Model.formatPercent(hw.memory.percent))
-      lines.push("Cache " + Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + " GiB"
-                 + (hw.memory.swapTotalKib > 0
-                    ? "  ·  Swap " + Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + " / "
-                      + Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + " GiB"
-                    : ""))
+      lines.push("RAM  " + Model.formatGib(Model.gibFromKib(hw.ramView.usedKib)) + " / "
+                 + Model.formatGib(Model.gibFromKib(hw.ramView.totalKib)) + "G  ·  "
+                 + Model.formatPercent(hw.ramView.percent))
+      if (hw.memory) {
+        lines.push("Cache " + Model.formatGib(Model.gibFromKib(hw.memory.cachedKib)) + "G"
+                   + (hw.memory.swapTotalKib > 0
+                      ? "  ·  Swap " + Model.formatGib(Model.gibFromKib(hw.memory.swapUsedKib)) + " / "
+                        + Model.formatGib(Model.gibFromKib(hw.memory.swapTotalKib)) + "G"
+                      : ""))
+      }
     }
 
     return lines.join("\n")

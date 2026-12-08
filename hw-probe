@@ -10,8 +10,38 @@
 # shell, which is all this script is for.
 #
 # Nothing here requires root, and nothing is written.
+#
+# Integrated vs discrete (the rule and the reasoning live in the GPU section,
+# above gpu_shares_system_memory): a card's GTT window is folded into its
+# figures only when the probe can prove the card is an APU, and every card it
+# cannot prove is treated as discrete. The two costs are not symmetric — a
+# false "discrete" leaves the readout where it was before shared memory was
+# counted, while a false "integrated" adds system RAM to a card's own VRAM and
+# charges the RAM breakdown a share the GPU never took.
 
 set -uo pipefail
+
+# ------------------------------------------------------------------ paths
+#
+# Two paths can be redirected for the test suite: the DRM tree that is scanned
+# and the /proc/cpuinfo the CPU model (and the APU evidence) is read from.
+#
+# Both are INERT unless HW_PROBE_TEST=1 is set as well, so the distributed
+# build cannot be steered by whatever environment it inherits: with the gate
+# closed these are the real paths no matter what HW_PROBE_DRM_ROOT or
+# HW_PROBE_CPUINFO say. That matters because a substituted DRM tree makes the
+# probe emit sensor paths (/proc/<pid>/root/...) that pass Model.js's textual
+# allow-list, and a substituted cpuinfo can move a card from one memory class
+# to the other. HW_PROBE_GPU_MEMORY is NOT a test hook: it is the documented
+# override for the machines the probe cannot classify, and it only ever picks
+# a class — it can never point the probe at a file.
+if [[ ${HW_PROBE_TEST:-} == 1 ]]; then
+  drm_root=${HW_PROBE_DRM_ROOT:-/sys/class/drm}
+  cpuinfo=${HW_PROBE_CPUINFO:-/proc/cpuinfo}
+else
+  drm_root=/sys/class/drm
+  cpuinfo=/proc/cpuinfo
+fi
 
 # ------------------------------------------------------------------ helpers
 
@@ -45,6 +75,18 @@ field_path() {
   printf '%s: %s, ' "$(json_str "$key")" "$(json_str "$path")"
 }
 
+# An integrated amdgpu GPU (APU) has no memory of its own: mem_info_vram_* is
+# only the small BIOS carve-out, and the GPU works mostly in system RAM through
+# GTT (mem_info_gtt_*). Folding the two together is what makes an APU's memory
+# figure mean anything. The classification itself is in the GPU section, above
+# gpu_shares_system_memory.
+gtt_paths_for() {
+  local dev=$1 driver=$2
+  gpu_shares_system_memory "$dev" "$driver" || return 0
+  field_path gttUsedPath "$dev/mem_info_gtt_used"
+  field_path gttTotalPath "$dev/mem_info_gtt_total"
+}
+
 trim() {
   local s=$1
   s=${s#"${s%%[![:space:]]*}"}
@@ -54,9 +96,9 @@ trim() {
 
 # ---------------------------------------------------------------------- cpu
 
-cpu_model=$(awk -F: '/^model name/ {sub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo)
+cpu_model=$(awk -F: '/^model name/ {sub(/^[ \t]+/, "", $2); print $2; exit}' "$cpuinfo")
 # ARM boards have no "model name"; fall back to the SoC hardware line.
-[[ -z $cpu_model ]] && cpu_model=$(awk -F: '/^Hardware|^Model/ {sub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo)
+[[ -z $cpu_model ]] && cpu_model=$(awk -F: '/^Hardware|^Model/ {sub(/^[ \t]+/, "", $2); print $2; exit}' "$cpuinfo")
 [[ -z $cpu_model ]] && cpu_model="CPU"
 # Marketing suffixes eat tooltip width and say nothing.
 cpu_model=$(trim "${cpu_model//(R)/}")
@@ -67,14 +109,14 @@ cpu_model=${cpu_model// CPU/}
 cpu_model=$(sed -E 's/ [0-9]+-Core Processor//; s/ Processor$//' <<<"$cpu_model")
 cpu_model=${cpu_model//  / }
 
-cpu_threads=$(grep -c '^processor' /proc/cpuinfo)
+cpu_threads=$(grep -c '^processor' "$cpuinfo")
 # Physical cores = distinct (physical id, core id) pairs. SMT-less and
 # heterogeneous (P/E core) CPUs fall back to the thread count.
 cpu_cores=$(awk -F: '
   /^physical id/ { sub(/^[ \t]+/, "", $2); pkg = $2 }
   /^core id/     { sub(/^[ \t]+/, "", $2); seen[pkg "/" $2] = 1 }
   END { print length(seen) }
-' /proc/cpuinfo)
+' "$cpuinfo")
 [[ -z $cpu_cores || $cpu_cores -eq 0 ]] && cpu_cores=$cpu_threads
 
 # Package temperature. Every vendor names this differently, so score the
@@ -225,7 +267,7 @@ normalize_pci_bus() {
 drm_card_for_pci_bus() {
   local bus card slot normalized_slot
   bus=$(normalize_pci_bus "$1") || return 1
-  for card in /sys/class/drm/card[0-9]*; do
+  for card in "$drm_root"/card[0-9]*; do
     [[ $card == *-* || ! -d $card/device ]] && continue
     slot=$(sed -n 's/^PCI_SLOT_NAME=//p' "$card/device/uevent" 2>/dev/null | head -1)
     normalized_slot=$(normalize_pci_bus "$slot" || true)
@@ -262,13 +304,82 @@ intel_clock_for() {
   fi
 }
 
+# ------------------------------------------- integrated or discrete memory
+#
+# An APU has no memory of its own: mem_info_vram_* reports only the BIOS
+# carve-out out of system RAM, and the GPU works mostly through GTT
+# (mem_info_gtt_*), which is system RAM as well. Folding the two together is
+# what makes an APU's memory figure mean something — and it is wrong for a
+# discrete card, whose VRAM is a separate pool and whose GTT is a system-RAM
+# window the driver may size well above that VRAM (an RX 5700 XT: 8 GiB VRAM,
+# 15.4 GiB GTT, henrygd/beszel#2682). Folded together, those add system RAM to
+# the card's own memory and charge the GPU a share of the RAM breakdown it
+# never took.
+#
+# So the card is treated as integrated only when the probe can prove it, and
+# the proof has to be positive. amdgpu publishes no "this is an APU" attribute:
+# the sysfs `apu` file that was proposed upstream was withdrawn (the kernel
+# answers only through the AMDGPU_INFO ioctl, which this probe cannot make),
+# and the GTT-vs-VRAM size comparison the first version of this feature used is
+# not evidence at all — a discrete card's GTT is routinely larger. What is
+# left is the CPU package:
+#
+#   1. /proc/cpuinfo's model name declares integrated Radeon graphics ("AMD
+#      Ryzen 7 7735HS with Radeon Graphics", "AMD Ryzen AI 9 HX 370 w/ Radeon
+#      890M"). The firmware writes that string, and a package that carries a
+#      Radeon iGPU is the only one that gets it. That is a positive assertion
+#      about the package, not the absence of a file.
+#   2. The card reports no mem_info_vram_vendor. amdgpu reads that string off
+#      the VRAM modules; a card with its own memory answers, and an APU has no
+#      module to ask, so its carve-out answers nothing.
+#   3. It is the only amdgpu card in the tree without a vendor file. A second
+#      one means the probe cannot tell which of them is the APU — the hybrid
+#      board whose discrete card also fails to report a vendor — so neither is
+#      claimed as integrated.
+#
+# Anything else is discrete, which is the safe side of the trade: a false
+# "discrete" leaves the readout as it was before shared memory was counted,
+# while a false "integrated" corrupts the RAM breakdown. The residual gap is a
+# board whose iGPU is hidden from the DRM tree (disabled in firmware) while a
+# vendor-less discrete card stays; HW_PROBE_GPU_MEMORY=integrated or =discrete
+# is the override for that, and for an APU the probe cannot prove. Any other
+# value is ignored, and no value can redirect a read.
+
+# Number of amdgpu cards that report no VRAM vendor, counted once: it decides
+# whether a vendor-less card can be identified as THE integrated one.
+unidentified_amdgpu=0
+for card in "$drm_root"/card[0-9]*; do
+  [[ $card == *-* ]] && continue
+  [[ -d $card/device ]] || continue
+  [[ $(sed -n 's/^DRIVER=//p' "$card/device/uevent" 2>/dev/null | head -1) == amdgpu ]] || continue
+  [[ -e $card/device/mem_info_vram_vendor ]] || unidentified_amdgpu=$((unidentified_amdgpu + 1))
+done
+
+# The firmware's own claim about the package, from the CPU model read above.
+cpu_declares_radeon=0
+[[ $cpu_model == *Radeon* ]] && cpu_declares_radeon=1
+
+# 0 when the card shares system memory, 1 when it does not (or cannot be
+# proven to). Everything downstream reads this one decision.
+gpu_shares_system_memory() {
+  local dev=$1 driver=$2
+  [[ $driver == amdgpu ]] || return 1
+  case ${HW_PROBE_GPU_MEMORY:-} in
+    integrated) return 0 ;;
+    discrete) return 1 ;;
+  esac
+  ((cpu_declares_radeon)) || return 1
+  [[ -e $dev/mem_info_vram_vendor ]] && return 1
+  ((unidentified_amdgpu == 1))
+}
+
 gpu_entries=()
 # Cards whose load can only be derived from idle time. They go after NVIDIA:
 # on a hybrid laptop the iGPU used to be skipped outright, and "auto" should
 # keep picking the discrete card it picked before.
 idle_entries=()
 
-for card in /sys/class/drm/card[0-9]*; do
+for card in "$drm_root"/card[0-9]*; do
   # Connectors are siblings named card1-DP-1; only the card itself has a device.
   [[ $card == *-* ]] && continue
   dev=$card/device
@@ -297,6 +408,7 @@ for card in /sys/class/drm/card[0-9]*; do
   entry+="$(field_path busyPath "$dev/gpu_busy_percent")"
   entry+="$(field_path vramUsedPath "$dev/mem_info_vram_used")"
   entry+="$(field_path vramTotalPath "$dev/mem_info_vram_total")"
+  entry+="$(gtt_paths_for "$dev" "$driver")"
   if [[ -n $hw ]]; then
     entry+="$(field_path tempPath "$(gpu_temp_for "$hw")")"
     # power1_average is the running average board draw; power1_input is the
@@ -375,6 +487,12 @@ fi
 
 gpu_entries+=("${idle_entries[@]+"${idle_entries[@]}"}")
 
+# Installed RAM: the DMI memory-device sizes, readable without root through
+# udev's database. Empty when unavailable; the consumer then keeps MemTotal.
+installed_ram=$(udevadm info /sys/devices/virtual/dmi/id 2>/dev/null | awk -F= '
+  /^E: MEMORY_DEVICE_[0-9]+_SIZE=[0-9]+$/ { sum += $2 }
+  END { if (sum > 0) printf "%.0f", sum }')
+
 # -------------------------------------------------------------------- output
 
 printf '{'
@@ -391,4 +509,6 @@ for i in "${!gpu_entries[@]}"; do
   ((i > 0)) && printf ', '
   printf '%s' "${gpu_entries[i]}"
 done
-printf ']}\n'
+printf ']'
+[[ $installed_ram =~ ^[0-9]+$ ]] && printf ', "memory": {"installedBytes": %s}' "$installed_ram"
+printf '}\n'

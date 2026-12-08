@@ -97,7 +97,7 @@ the bar:
   (zero background cost when closed).
 - **Processor details** — full CPU model name (without cutoff), load, clock
   frequency, dynamic temperature color, and 1m/5m/15m load average meters.
-- **Memory breakdown** — used/total GiB visual meter, available, cache, and
+- **Memory breakdown** — used/total visual meter, available, cache, and
   swap usage.
 - **Top processes** — the top processes sorted by RAM or CPU (switch in the
   header), with share and CPU% per process, blue ramp bars toward the theme
@@ -265,12 +265,20 @@ probe.
 | CPU load | `/proc/stat` | jiffie deltas between samples, `iowait` counted as idle — the same arithmetic `top` and `btop` use |
 | CPU clock | `/proc/cpuinfo` | mean across every thread |
 | CPU temperature | `hwmon`, thermal zones on Apple Silicon | die/package sensor, picked by scoring (`k10temp` `Tdie`/`Tctl`, `coretemp` `Package id 0`, `zenpower`, Apple `SMC TCMb`/`cpu-die-thermal`/`macsmc_soc_die`, ARM SoC, ThinkPad, Apple `cpu-p*-thermal`, then `acpitz`) |
-| GPU | the card's own `sysfs` | load, edge temperature, VRAM, board power, fan, core clock. Apple Silicon has no such files: temperature only, from a `gpu*-thermal` zone, and a Mac with no such zone shows no GPU at all. While the GPU is powered down its sensors read about 0, so the last real reading is held for 10 s, then shown as unknown |
+| GPU | the card's own `sysfs` | load, edge temperature, VRAM (an integrated amdgpu also shows its shared system memory: dedicated carve-out plus GTT), board power, fan, core clock. Apple Silicon has no such files: temperature only, from a `gpu*-thermal` zone, and a Mac with no such zone shows no GPU at all. While the GPU is powered down its sensors read about 0, so the last real reading is held for 10 s, then shown as unknown |
 | Load average | `/proc/loadavg` | 1/5/15 minute |
 | Browser tab hints | `/proc/<pid>/mem` of Chromium-family processes | read-only, and only for the processes the kernel lets the shell attach to. Never touched while the top-processes section is hidden. With the Group toggle off, the most frequent host in the renderer's memory becomes the `[domain]` tag, and rows read `[tab]` when the attach is refused or nothing was found |
 
 An NVIDIA card is the exception: it reports none of this through sysfs, so it
 is polled through `nvidia-smi` on the same interval.
+
+Shared system memory is counted only for a card `hw-probe` can prove is an
+APU — the CPU package names integrated Radeon graphics, the card reports no
+VRAM vendor, and it is the only vendor-less amdgpu card in the tree. Every
+other card is treated as discrete, which under-reports a share rather than
+inflating a card with system RAM it does not own (`hw-probe`'s head comment has
+the full reasoning). If your machine is classified the wrong way, set
+`HW_PROBE_GPU_MEMORY=integrated` or `=discrete` in the shell's environment.
 
 With several cards installed, `gpu: "auto"` (the default) shows the card
 driving the most connected displays — so on a hybrid desktop with a headless

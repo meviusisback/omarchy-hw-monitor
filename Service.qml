@@ -62,6 +62,8 @@ Item {
       gpuMhz = -1
       gpuVramUsedBytes = -1
       gpuVramTotalBytes = -1
+      gpuGttUsedBytes = -1
+      gpuGttTotalBytes = -1
     }
   }
   readonly property bool hasGpu: gpuInfo !== null
@@ -82,7 +84,6 @@ Item {
   property var load: null
 
   property var memory: null
-  readonly property real memPercent: memory ? memory.percent : -1
 
   property real gpuPercent: -1
   property real gpuTempC: -1
@@ -92,8 +93,19 @@ Item {
   property real gpuMhz: -1
   property real gpuVramUsedBytes: -1
   property real gpuVramTotalBytes: -1
-  readonly property real gpuVramPercent: gpuVramTotalBytes > 0
-    ? Model.clamp(100 * gpuVramUsedBytes / gpuVramTotalBytes, 0, 100) : -1
+  // Shared (GTT) memory, set only for an integrated GPU: see hw-probe.
+  property real gpuGttUsedBytes: -1
+  property real gpuGttTotalBytes: -1
+  readonly property bool gpuMemShared: gpuGttTotalBytes > 0 && gpuVramTotalBytes > 0
+  readonly property var gpuMem: Model.gpuMemory(gpuVramUsedBytes, gpuVramTotalBytes, gpuGttUsedBytes, gpuGttTotalBytes)
+  // RAM as installed, with the GPU's share split out; see Model.ramBreakdown.
+  // The bar, the tooltip and the panel all read this object, so one machine
+  // cannot show two RAM totals or two percentages.
+  readonly property var ramView: Model.ramBreakdown(memory, probe.installedRamBytes,
+                                                    gpuVramTotalBytes, gpuGttUsedBytes,
+                                                    gpuGttTotalBytes, gpuMemShared)
+  readonly property real gpuVramPercent: gpuMem.totalBytes > 0
+    ? Model.clamp(100 * gpuMem.usedBytes / gpuMem.totalBytes, 0, 100) : -1
 
   // Top processi per RAM: campionati solo a pannello aperto, mai in background.
   // Lo stato vive qui (persiste con la shell); il worker è per-tick e non
@@ -301,6 +313,14 @@ Item {
     if (gpuVramTotalFile.path !== "") {
       gpuVramTotalFile.reload()
       gpuVramTotalBytes = readNumber(gpuVramTotalFile, 0)
+    }
+    if (gpuGttUsedFile.path !== "") {
+      gpuGttUsedFile.reload()
+      gpuGttUsedBytes = readNumber(gpuGttUsedFile, 0)
+    }
+    if (gpuGttTotalFile.path !== "") {
+      gpuGttTotalFile.reload()
+      gpuGttTotalBytes = readNumber(gpuGttTotalFile, 0)
     }
   }
 
@@ -602,6 +622,18 @@ Item {
   FileView {
     id: gpuVramUsedFile
     path: root.hasGpu && root.gpuInfo.vramUsedPath ? String(root.gpuInfo.vramUsedPath) : ""
+    blockAllReads: true
+    printErrors: false
+  }
+  FileView {
+    id: gpuGttUsedFile
+    path: root.hasGpu && root.gpuInfo.gttUsedPath ? String(root.gpuInfo.gttUsedPath) : ""
+    blockAllReads: true
+    printErrors: false
+  }
+  FileView {
+    id: gpuGttTotalFile
+    path: root.hasGpu && root.gpuInfo.gttTotalPath ? String(root.gpuInfo.gttTotalPath) : ""
     blockAllReads: true
     printErrors: false
   }
