@@ -151,22 +151,15 @@ Panel {
   // ------------------------------------------------------------------ color
 
   readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
-  readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  // Where these marks are painted. An opaque bar paints its theme background,
-  // so that is the surface and it can be measured. A clear bar paints the
-  // wallpaper, which QML cannot read (frost's is #8a9bab, which is why the
-  // numbers read dark there and not in the theme's own text colour), so the
-  // hot end is anchored to the ink instead: see `hot` below. A glassy bar
-  // reports no flag of its own, so it is measured as opaque — the same model
-  // the shell uses when it keeps the theme's text colour on one.
-  // An opaque bar paints `background`. A clear one paints the wallpaper, which
-  // QML cannot read — but the ink it was handed says which case that is: the
-  // theme's own bar text means the theme paired that ink with its background
-  // (a glassy bar, or the mist the shell draws when the wallpaper cannot hold
-  // contrast), so the background is the surface and it can be measured. Any
-  // other ink was adapted to the wallpaper itself, and no surface colour exists.
+  // Where these marks are painted. An opaque bar paints `background`. A clear
+  // one paints the wallpaper, which QML cannot read — but the ink it was handed
+  // says which case that is: the theme's own bar text means the theme paired
+  // that ink with its background (a glassy bar, or the mist the shell draws when
+  // the wallpaper cannot hold contrast), so the background is the surface and it
+  // can be measured. Any other ink was adapted to the wallpaper itself, and then
+  // no surface colour exists to measure against.
   readonly property bool inkIsTheme: !!bar && Model.sameColor(bar.barForeground, Commons.Color.bar.text)
   readonly property bool surfaceKnown: !bar || bar.transparent === false || inkIsTheme
   readonly property color surface: bar && bar.transparent === false ? bar.background : Commons.Color.background
@@ -177,43 +170,68 @@ Panel {
   readonly property bool paperIsLight: Model.contrastRatio(base, Commons.Color.background)
     < Model.contrastRatio(base, Commons.Color.foreground)
 
-  // WCAG AA for large text, and for the graphical marks that sit beside it. A
-  // bar figure at 12px bold is both, and so is a gauge fill.
-  readonly property real contrastFloor: 3
+  // Two floors, because two things climb the same ramp. Everything a person
+  // reads — the figure and its unit, the temperature figure, the mode label, the
+  // glyph next to them and the rule that marks critical — is text here: it
+  // carries a state only if it reads, so 4.5:1 (WCAG AA body text). The gauge is
+  // the one graphical mark, so its fill and border get 3:1 (WCAG AA non-text
+  // contrast). One floor for both would either leave the figure at 3:1 or drag
+  // the gauge up to 4.5 with it; they are allowed to end on different steps, and
+  // the figure is the one that must stay readable.
+  readonly property real textFloor: 4.5
+  readonly property real markFloor: 3
 
-  // The warm end of every severity blend. The theme's urgent is chosen against
-  // the theme background, not against the surface above, so it can land on the
+  // The warm end of a severity blend. The theme's urgent is chosen against the
+  // theme background, not against the surface above, so it can land on the
   // surface it is drawn on: on frost #869aac over #8a9bab is 1.02:1, invisible
   // at the exact moment the reading turns critical. Measured here, per surface
-  // and at runtime, and pulled toward the ink until it clears the floor. On a
-  // surface that cannot be read, the ink's own luminance is the floor: equal
-  // luminance is equal contrast on whatever colour is behind the bar.
-  readonly property color hot: {
+  // and at runtime, and pulled toward the ink until it clears `floor`. On a
+  // surface that cannot be read, the ink's own luminance is the floor instead:
+  // equal luminance is equal contrast on whatever colour is behind the bar.
+  function hotEnd(floor) {
     var urgent = bar ? bar.urgent : Commons.Color.urgent
     var ink = surfaceKnown
-      ? Model.legibleHot(urgent, base, surface, contrastFloor)
+      ? Model.legibleHot(urgent, base, surface, floor)
       : Model.onInkSide(urgent, base, paperIsLight)
     return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
   }
 
-  function warm(from, amount) {
+  // The end the figures warm to, and the end the gauges and glyphs warm to.
+  readonly property color hot: hotEnd(textFloor)
+  readonly property color hotMark: hotEnd(markFloor)
+
+  // The mode label and every other dimmed text: dimmed from the ink, but never
+  // below the text floor on the surface it is painted on.
+  readonly property color dim: {
+    var wanted = Qt.darker(base, 1.45)
+    var ink = surfaceKnown
+      ? Model.legibleHot(wanted, base, surface, textFloor)
+      : Model.onInkSide(wanted, base, paperIsLight)
+    return Qt.rgba(ink.r, ink.g, ink.b, ink.a)
+  }
+
+  function rampColor(from, to, amount) {
     if (!(amount > 0)) return from
     var t = Math.min(1, amount)
-    return Qt.rgba(from.r + (hot.r - from.r) * t,
-                   from.g + (hot.g - from.g) * t,
-                   from.b + (hot.b - from.b) * t,
+    return Qt.rgba(from.r + (to.r - from.r) * t,
+                   from.g + (to.g - from.g) * t,
+                   from.b + (to.b - from.b) * t,
                    from.a)
   }
 
-  function tempColor(tempC) {
+  // Text warms to the text floor; glyphs, gauges and their borders to the mark
+  // floor. Same ramp, two ends.
+  function warm(from, amount) { return rampColor(from, hot, amount) }
+  function warmMark(from, amount) { return rampColor(from, hotMark, amount) }
+
+  function tempRamp(tempC, to) {
     if (!isFinite(tempC) || tempC <= 0) return dim
     if (tempC < 50) return dim
     var t = Math.min(1, Math.max(0, (tempC - 50) / Math.max(1, criticalTempC - 50)))
-    return Qt.rgba(base.r + (hot.r - base.r) * t,
-                   base.g + (hot.g - base.g) * t,
-                   base.b + (hot.b - base.b) * t,
-                   base.a)
+    return rampColor(base, to, t)
   }
+  function tempColor(tempC) { return tempRamp(tempC, hot) }
+  function tempMarkColor(tempC) { return tempRamp(tempC, hotMark) }
 
   readonly property int percentSlot: Math.ceil(percentMetrics.advanceWidth)
   readonly property int tempSlot: Math.ceil(tempMetrics.advanceWidth)
@@ -758,7 +776,7 @@ Panel {
         bodyWidth: root.gaugeWidth
         bodyHeight: root.gaugeHeight
         ratio: group.cellData.ratio
-        fillColor: group.isTempCell ? root.tempColor(group.cellData.tempC) : root.warm(root.base, group.cellData.severity)
+        fillColor: group.isTempCell ? root.tempMarkColor(group.cellData.tempC) : root.warmMark(root.base, group.cellData.severity)
         trackColor: Qt.rgba(root.base.r, root.base.g, root.base.b, 0.14)
         borderColor: Qt.rgba(root.base.r, root.base.g, root.base.b, 0.4)
         glow: group.cellData.severity >= 1
@@ -797,6 +815,8 @@ Panel {
           id: valueText
           height: root.contentHeight
           text: group.cellData.value
+          // The figure is text carrying the reading: the text floor, not the
+          // mark floor the gauge next to it uses.
           color: group.isTempCell
             ? root.tempColor(group.cellData.tempC)
             : root.warm(root.base, group.cellData.severity)

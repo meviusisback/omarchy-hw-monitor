@@ -23,6 +23,9 @@ Item {
   property color baseColor: Commons.Color.foreground
   property color accentColor: Commons.Color.accent
   property color hotColor: Commons.Color.urgent
+  // The arc is a graphical mark and its figure is text, so they may need
+  // different ends of the same ramp. Default: one colour, as before.
+  property color arcColor: root.valueColor
   property color valueColor: {
     if (critical) return hotColor
     if (severity > 0) return Qt.rgba(baseColor.r + (hotColor.r - baseColor.r) * 0.6 * severity,
@@ -97,7 +100,7 @@ Item {
     // Value Arc
     ShapePath {
       strokeWidth: root.arcWidth
-      strokeColor: root.arcVisible ? root.valueColor : "transparent"
+      strokeColor: root.arcVisible ? root.arcColor : "transparent"
       fillColor: "transparent"
       capStyle: ShapePath.RoundCap
 

@@ -264,21 +264,55 @@ assert.equal(ramBreakdown(null, 0, 0, 0, 0, true), null)
   assert.equal(sameColor(rgb("#0a0f1c"), rgb("#0a0f1d")), false)
   assert.equal(sameColor(rgb("#0a0f1c"), null), false)
 
-  // Every step of the ramp clears the floor on an opaque surface. 0 is the ink,
-  // 1 is the derived hot end, and severity is continuous in between.
+  // The same sweep over every surface the plugin can paint on, once per leg and
+  // each with its own literal, so neither leg can be lowered into the other.
   for (const paper of [frostBar, frostPaper, rgb("#ffffff"), rgb("#eff1f5")]) {
     const ink = luminance(paper) > 0.18 ? frostInk : frostText
-    const hotEnd = legibleHot(frostUrgent, ink, paper, 3)
+    const textHot = legibleHot(frostUrgent, ink, paper, 4.5)
     for (let i = 0; i <= 20; i++) {
-      const step = mixColor(ink, hotEnd, i / 20)
+      const step = mixColor(ink, textHot, i / 20)
+      assert.ok(contrastRatio(step, paper) >= 4.5,
+        `TEXT leg on ${JSON.stringify(paper)}: step ${i / 20} is ${contrastRatio(step, paper).toFixed(2)}:1, below 4.5`)
+    }
+  }
+  for (const paper of [frostBar, frostPaper, rgb("#ffffff"), rgb("#eff1f5")]) {
+    const ink = luminance(paper) > 0.18 ? frostInk : frostText
+    const markHot = legibleHot(frostUrgent, ink, paper, 3)
+    for (let i = 0; i <= 20; i++) {
+      const step = mixColor(ink, markHot, i / 20)
       assert.ok(contrastRatio(step, paper) >= 3,
-        `ramp step ${i / 20} on ${JSON.stringify(paper)} is ${contrastRatio(step, paper)}:1`)
+        `MARK leg on ${JSON.stringify(paper)}: step ${i / 20} is ${contrastRatio(step, paper).toFixed(2)}:1, below 3`)
     }
   }
 
   // No colour is invented: a surface the theme already reads returns the
   // theme's own urgent unchanged, object and all.
   assert.equal(legibleHot(frostUrgent, frostInk, frostBar, 1), frostUrgent)
+
+  // The text leg: the figure, its unit, the mode label, the glyph and the rule
+  // that marks critical. Its own assertion, with the literal floor in it, so an
+  // edit that lowers the text end to the gauge end fails here and only here.
+  const textEnd = legibleHot(frostUrgent, frostInk, frostPaper, 4.5)
+  for (let i = 0; i <= 20; i++) {
+    const step = mixColor(frostInk, textEnd, i / 20)
+    assert.ok(contrastRatio(step, frostPaper) >= 4.5,
+      `TEXT leg: step ${i / 20} of the ramp is ${contrastRatio(step, frostPaper).toFixed(2)}:1, below 4.5`)
+  }
+
+  // The mark leg: the gauge fill and its border. Also its own assertion.
+  const markEnd = legibleHot(frostUrgent, frostInk, frostPaper, 3)
+  for (let i = 0; i <= 20; i++) {
+    const step = mixColor(frostInk, markEnd, i / 20)
+    assert.ok(contrastRatio(step, frostPaper) >= 3,
+      `MARK leg: step ${i / 20} of the ramp is ${contrastRatio(step, frostPaper).toFixed(2)}:1, below 3`)
+  }
+
+  // The two ends differ on purpose: the text end sits closer to the ink.
+  assert.ok(luminance(textEnd) < luminance(markEnd),
+    "the text end must be darker than the gauge end, not the same colour")
+  // A surface whose own ink cannot reach the floor stops at the ink instead of
+  // inventing a colour, so the caller can see and report the ceiling.
+  assert.equal(legibleHot(frostUrgent, frostUrgent, frostPaper, 4.5), frostUrgent)
 
   // A panel's ink is chosen for the panel card, not for the bar it hangs off: a
   // theme that inks a light bar dark must not black out the panel too.
