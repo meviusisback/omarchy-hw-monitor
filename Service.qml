@@ -6,14 +6,13 @@ import "Model.js" as Model
 //
 // Discovery runs `hw-probe` once to find out which sysfs files this machine
 // exposes. Steady-state bar sampling is blocking reads of virtual files
-// measured in microseconds — no fork on a timer, which is why a two-second
-// interval is affordable inside the shell process instead of forking a script
-// the way a Waybar module would. Two documented exceptions fork helpers:
+// measured in microseconds. A persistent Intel worker reads DRM client
+// counters outside the shell's UI thread. Two other helpers run on demand:
 // `nvidia-smi` on the sample interval (NVIDIA cards expose no sysfs telemetry)
 // and `proc_top.py` up to every 3 s, only while the system panel is open.
 //
 // One instance exists per monitor, since the bar mounts a widget per screen.
-// The reads are cheap enough that this is not worth coordinating.
+// Hidden instances stop sampling and release their Intel workers.
 Item {
   id: root
 
@@ -41,16 +40,15 @@ Item {
   readonly property var gpuInfo: Model.pickGpu(probe.gpus, setting("gpu", "auto"), busiestIndex)
   onGpuInfoChanged: {
     if (_destroyed) return
-    // The idle baseline belongs to one GT's counter; a reselect to a different
-    // card must not mix it into another card's delta. A re-probe resolving to
-    // the same card keeps the baseline — the counter never changed identity.
+    // Keep an Intel worker across same-card re-probes. A different card needs
+    // a new worker so its counters start with a fresh baseline.
     // Keyed on kind+card+index: unmatched NVIDIA entries carry no card field,
     // but their nvidia-smi index is distinct per card.
     var gpu = gpuInfo || {}
     var key = String(gpu.kind || "") + "/" + String(gpu.card || "") + "/" + String(gpu.index === undefined ? "" : gpu.index)
     if (key !== _gpuKey) {
       _gpuKey = key
-      _prevGpuIdle = null
+      stopIntelGpu()
       _gpuSuspended = false
       // Readouts reset too, so the old card's figures never render as the new
       // card's until the next sample repopulates them.
@@ -71,6 +69,9 @@ Item {
   property var nvidiaSamples: []
   property int busiestIndex: 0
   readonly property bool gpuIsNvidia: hasGpu && String(gpuInfo.kind) === "nvidia"
+  readonly property string intelDrmCard: hasGpu && !gpuInfo.busyPath
+    && (gpuInfo.kind === "i915" || gpuInfo.kind === "xe")
+    && /^card[0-9]+$/.test(String(gpuInfo.card)) ? String(gpuInfo.card) : ""
 
   // -------------------------------------------------------------- readings
   //
@@ -197,13 +198,8 @@ Item {
   // two samples, so there is nothing to show until the second one lands.
   property var _prevJiffies: null
 
-  // Previous Intel RC6 idle reading and when it was taken. GPU load on Intel
-  // is derived the same way as CPU load, so it also needs two samples.
-  property var _prevGpuIdle: null
   property bool _gpuSuspended: false
-  // Card the current baseline and readouts belong to. onGpuInfoChanged fires
-  // on every probe assignment (new object identity), so the reset keys on
-  // this instead — otherwise a same-card re-probe needlessly dashes Intel load.
+  // onGpuInfoChanged also fires on same-card discovery with a new object.
   property string _gpuKey: ""
 
   function setting(name, fallback) {
@@ -278,8 +274,8 @@ Item {
       return
     }
 
-    if (gpuBusyFile.path === "" && gpuIdleFile.path !== "") sampleGpuIdle()
-    else if (gpuIdleFile.path === "" && gpuPmStatusFile.path !== "") refreshGpuSuspended()
+    if (gpuPmStatusFile.path !== "") refreshGpuSuspended()
+    if (intelDrmCard !== "") sampleIntelGpu()
     if (gpuBusyFile.path !== "") {
       gpuBusyFile.reload()
       gpuPercent = readNumber(gpuBusyFile, 0)
@@ -324,17 +320,14 @@ Item {
     }
   }
 
-  // Reading runtime_status never wakes the device, so this stays cheap to
-  // call even when idle sampling is skipped (busyPath cards, clock-only cards).
+  // Reading runtime_status never wakes the device. Refresh it for clock-only
+  // cards too, so suspended sensors do not keep displaying stale readings.
   function refreshGpuSuspended() {
     _gpuSuspended = false
     if (gpuPmStatusFile.path !== "") {
       gpuPmStatusFile.reload()
       _gpuSuspended = String(gpuPmStatusFile.text()).trim() === "suspended"
     }
-    // Clock-only cards never run sampleGpuIdle, so dash here too: the gated
-    // reads below are skipped while suspended and would otherwise freeze.
-    // (sampleGpuIdle also sets gpuPercent = 0 on its own suspended branch.)
     if (_gpuSuspended) {
       gpuMhz = 0
       gpuTempC = -1
@@ -343,30 +336,22 @@ Item {
     }
   }
 
-  // A runtime-suspended GT is idle by definition, and reading its residency
-  // counter or clock would wake it, so it reads as 0% without touching either.
-  // The baseline is dropped too: the next delta must not span the suspension.
-  function sampleGpuIdle() {
-    refreshGpuSuspended()
+  function sampleIntelGpu() {
     if (_gpuSuspended) {
-      _prevGpuIdle = null
       gpuPercent = 0
-      return
+      stopIntelGpu()
+    } else if (active && !_destroyed && !intelGpuProcess.running) {
+      intelGpuWatchdog.restart()
+      intelGpuProcess.running = true
     }
-    gpuIdleFile.reload()
-    var idleMs = readNumber(gpuIdleFile, 0)
-    if (idleMs < 0) return
-    var current = { idleMs: idleMs, atMs: Date.now() }
-    // Twice the sample interval plus headroom: a suspend or clock step makes
-    // wall time jump while the counter sits frozen, and that delta would print
-    // ~100%. Refusing it keeps the last good figure; the baseline still moves
-    // to current, so the NEXT delta spans only the post-resume interval.
-    var usage = Model.gpuBusyFromIdle(_prevGpuIdle, current, 2 * root.intervalSec * 1000 + 1000)
-    if (usage >= 0) {
-      gpuPercent = usage
-    }
-    _prevGpuIdle = current
   }
+
+  function stopIntelGpu() {
+    if (intelGpuWatchdog) intelGpuWatchdog.stop()
+    if (intelGpuProcess && intelGpuProcess.running) intelGpuProcess.running = false
+  }
+
+  onIntervalSecChanged: if (!_destroyed) stopIntelGpu()
 
   function sampleNvidia() {
     if (_destroyed || nvidiaProcess.running) return
@@ -602,12 +587,6 @@ Item {
     printErrors: false
   }
   FileView {
-    id: gpuIdleFile
-    path: root.hasGpu && root.gpuInfo.idlePath ? String(root.gpuInfo.idlePath) : ""
-    blockAllReads: true
-    printErrors: false
-  }
-  FileView {
     id: gpuClockMhzFile
     path: root.hasGpu && root.gpuInfo.clockMhzPath ? String(root.gpuInfo.clockMhzPath) : ""
     blockAllReads: true
@@ -675,6 +654,38 @@ Item {
       // A killed or crashed probe leaves discovery empty for the whole
       // session otherwise: retry slowly until one run succeeds.
       if (!root.probe.ok) probeRetryTimer.restart()
+    }
+  }
+
+  Process {
+    id: intelGpuProcess
+    command: ["/usr/bin/python3", root.pluginDir + "/intel_gpu_load.py",
+              root.intelDrmCard, String(root.intervalSec)]
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (root._destroyed || !root.active || root._gpuSuspended) return
+        var fields = line.split(" ")
+        if (fields.length !== 2 || fields[0] !== root.intelDrmCard
+            || !/^-?[0-9]{1,3}\.[0-9]{2}$/.test(fields[1])) return
+        var usage = Number(fields[1])
+        intelGpuWatchdog.restart()
+        root.gpuPercent = usage >= 0 && usage <= 100 ? usage : -1
+      }
+    }
+    onExited: {
+      if (root._destroyed) return
+      intelGpuWatchdog.stop()
+      if (root.intelDrmCard !== "" && !root._gpuSuspended) root.gpuPercent = -1
+    }
+  }
+
+  Timer {
+    id: intelGpuWatchdog
+    interval: 3 * root.intervalSec * 1000 + 1000
+    onTriggered: {
+      if (root._destroyed) return
+      root.gpuPercent = -1
+      root.stopIntelGpu()
     }
   }
 
@@ -949,6 +960,7 @@ Item {
     warmupSampleTimer.stop()
     if (procTopProcess.running) procTopProcess.running = false
     if (nvidiaProcess.running) nvidiaProcess.running = false
+    stopIntelGpu()
     if (probeProcess.running) probeProcess.running = false
     if (cachePurgeProcess.running) cachePurgeProcess.running = false
   }
@@ -988,7 +1000,11 @@ Item {
   // `active` follows the widget's screen membership, which collapses to true
   // for a moment while the window/screen is being torn down or hotplugged —
   // exactly the window where start() must not run.
-  onActiveChanged: if (!_destroyed && active) start()
+  onActiveChanged: {
+    if (_destroyed) return
+    if (active) start()
+    else stopIntelGpu()
+  }
   // La purga legacy precede start(): gira anche quando active è false, e non
   // richiede né Group né pannello né probe. start() può quindi avviare la
   // discovery senza che un vecchio file di etichette resti sul disco.

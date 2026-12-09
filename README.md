@@ -273,11 +273,11 @@ glyph and an underline under the figure carry the state as shapes.
 
 ## How it works
 
-Bar sampling reads `/proc` and `/sys` inside the shell process via `FileView` —
-no polling script on a timer for that. Two documented helpers do fork:
-`nvidia-smi` on the sample interval (NVIDIA cards only — they expose no sysfs
-telemetry) and `proc_top.py` up to every 3 s, but only while the system panel
-is open **and** the top-processes section is visible (`showTopProcs: true`).
+Bar sampling reads sensor files inside the shell process via `FileView`.
+Intel engine sampling uses one persistent worker while its widget is active.
+`nvidia-smi` runs on the sample interval for NVIDIA, and `proc_top.py` runs up
+to every 3 s while the system panel is open **and** the top-processes section
+is visible (`showTopProcs: true`).
 Hiding the section also cancels an in-flight sample, so it cannot write the
 browser cache after the fact. The same cancellation covers the other ways a
 sampling authorization is revoked while a helper is mid-run: closing the
@@ -322,19 +322,17 @@ reports temperature. An explicit index (`0`, `1`) or name substring always
 overrides this. NVIDIA cards are matched to their DRM card by PCI bus id
 (tolerant of `nvidia-smi`'s 8-digit domain padding), so a display-driving RTX
 is preferred over a load-reporting headless iGPU.
-Connected Intel cards (`i915` and `xe`) have no load file either — a headless
-Intel card is skipped outright, since sampling it would keep it awake. Their
-load is derived from the render GT's RC6 idle counter
-(`gt/gt0/rc6_residency_ms` on i915, `tile0/gt0/gtidle/idle_residency_ms` on
-xe): the share of each interval the GT was not idle. That is how busy the GT
-was kept, not `intel_gpu_top`'s per-engine figure, which needs perf and
-therefore root. The clock comes from the driver's actual-frequency file. A GT
-that has runtime-suspended reads as idle without being touched, since reading
-its counters would wake it; its clock, temperature, power and fan read as
-dashes until it resumes. GPU temperature is the card's own hwmon sensor when
-the driver exposes one, otherwise a dash. In probe order, idle-derived Intel
-cards sort last — after NVIDIA and after temperature-only cards — so on a
-tie they never win `auto` over a card with a direct load counter.
+For Intel (`i915` and `xe`), the percentage is the utilization of the busiest
+engine class, calculated from [DRM client counters](https://docs.kernel.org/gpu/drm-usage-stats.html).
+A persistent worker samples readable clients owned by the current user,
+deduplicates shared file descriptors and normalizes each engine class by
+its hardware capacity. The worker needs no elevated permissions and exits
+when the widget stops sampling. An unavailable sample is shown as a dash.
+Headless Intel cards are skipped so they can stay asleep. A runtime-suspended
+card reads as idle without sampling engine counters. The clock comes from
+the driver's actual-frequency file and temperature from its own hwmon sensor
+when available. Intel cards sort after NVIDIA and temperature-only cards, so
+on a tie they never win `auto` over a card with a direct load counter.
 
 `gpu: "busiest"` follows the NVIDIA card with the highest load and switches
 only when another card is at least 10 points busier, so two cards under similar
@@ -344,10 +342,7 @@ Sensor paths are found once, at load, by [`hw-probe`](hw-probe) — a small shel
 script, because working out *which* files a machine exposes means globbing
 `hwmon` and `/sys/class/thermal/thermal_zone*` and matching their labels and
 types, and every vendor names its sensors differently.
-After that the resolved sysfs/`/proc` paths need no fork on a timer the way a
-Waybar custom module does: the widget reads them directly with `FileView`, which
-is what makes a two-second interval reasonable for something that runs for the
-life of your session.
+The widget reads the resolved sensor paths directly with `FileView`.
 
 `blockAllReads` is set on those views deliberately. Without it `reload()` is
 asynchronous and `text()` returns the *previous* tick's contents, so every

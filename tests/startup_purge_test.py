@@ -95,6 +95,7 @@ def prepare_runtime(base, active=False, settings='"topProcGroup": true'):
                 os.path.join(runtime, "HwService.qml"))
     shutil.copy(os.path.join(ROOT, "Model.js"),
                 os.path.join(runtime, "Model.js"))
+    shutil.copy(os.path.join(ROOT, "intel_gpu_load.py"), runtime)
     shutil.copy(os.path.join(ROOT, "proc_top.py"),
                 os.path.join(runtime, "proc_top_impl.py"))
     with open(os.path.join(runtime, "proc_top.py"), "w") as fh:
