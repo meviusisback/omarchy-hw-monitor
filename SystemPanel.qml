@@ -659,7 +659,7 @@ KeyboardPanel {
             id: gpuDial
             width: (parent.width - parent.spacing * 2) / 3
             title: "GPU"
-            readonly property bool gpuHasCounter: hw.hasGpu && !!(hw.gpuInfo.busyPath || hw.gpuInfo.idlePath
+            readonly property bool gpuHasCounter: hw.hasGpu && !!(hw.gpuInfo.busyPath || hw.intelDrmCard
               || hw.gpuInfo.vramTotalPath || hw.gpuIsNvidia)
             readonly property bool tempOnly: hw.hasGpu && !gpuHasCounter
             valueText: hw.hasGpu ? (hw.gpuPercent >= 0 ? Math.round(hw.gpuPercent) + "%" : (hw.gpuVramPercent >= 0 ? Math.round(hw.gpuVramPercent) + "%" : (tempOnly && hw.gpuTempC > 0 ? Model.formatTemp(hw.gpuTempC, root.fahrenheit) : "–"))) : "N/A"
@@ -1355,7 +1355,10 @@ KeyboardPanel {
                 width: (parent.width - parent.spacing) / 2
                 spacing: Style.spacing.labelGap
 
-                InfoPair { label: "Load"; value: hw.gpuPercent >= 0 ? Model.formatPercent(hw.gpuPercent) : "–" }
+                InfoPair {
+                  label: hw.intelDrmCard !== "" ? "Busiest engine" : "Load"
+                  value: hw.gpuPercent >= 0 ? Model.formatPercent(hw.gpuPercent) : "–"
+                }
                 InfoPair {
                   label: "Temperature"
                   value: hw.gpuTempC > 0 ? Model.formatTemp(hw.gpuTempC, root.fahrenheit) : "–"

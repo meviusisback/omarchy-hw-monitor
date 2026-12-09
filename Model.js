@@ -108,7 +108,7 @@ function parseProbe(raw) {
     var gpus = []
     var rawGpus = parsed.gpus instanceof Array ? parsed.gpus : []
     var PATH_KEYS = ["busyPath", "vramUsedPath", "vramTotalPath", "tempPath",
-                     "powerPath", "fanPath", "clockPath", "idlePath",
+                     "powerPath", "fanPath", "clockPath",
                      "clockMhzPath", "pmStatusPath", "gttUsedPath", "gttTotalPath"]
     for (var i = 0; i < rawGpus.length; i++) {
       var g = rawGpus[i]
@@ -228,28 +228,6 @@ function cpuUsage(previous, current) {
   var idleDelta = current.idle - previous.idle
   if (totalDelta <= 0) return -1
   return clamp(100 * (1 - idleDelta / totalDelta), 0, 100)
-}
-
-// Intel reports a running total of milliseconds spent idle in RC6 instead of a
-// load figure. Load is the share of wall-clock time between two samples that
-// was not idle. The counter and the clock are sampled together, so an uneven
-// interval cannot skew it; a counter that went backwards (driver reload) gives
-// nothing rather than a negative load. A wall gap far beyond the sample
-// interval means the counter sat frozen while time advanced — suspend/resume
-// or a clock step — and the delta would read ~100%; refuse it and re-baseline.
-// Twice the interval plus headroom covers timer jitter without hiding real load.
-// A window under MIN_WALL_MS is sub-resolution (ms-granularity counters make
-// 1-3 ms of wall divide two small integers into 0/100%): manual resamples can
-// land in the same event-loop turn as the bar timer, so refuse those too.
-var GPU_IDLE_MIN_WALL_MS = 250
-function gpuBusyFromIdle(previous, current, maxWallMs) {
-  if (!previous || !current) return -1
-  var wallDelta = current.atMs - previous.atMs
-  var idleDelta = current.idleMs - previous.idleMs
-  if (wallDelta < GPU_IDLE_MIN_WALL_MS || idleDelta < 0) return -1
-  var cap = toNumberSafe(maxWallMs, 0)
-  if (cap > 0 && wallDelta > cap) return -1
-  return clamp(100 * (1 - idleDelta / wallDelta), 0, 100)
 }
 
 // Average current clock across every thread. /proc/cpuinfo is the one place

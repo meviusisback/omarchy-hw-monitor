@@ -276,23 +276,6 @@ drm_card_for_pci_bus() {
   return 1
 }
 
- # Intel GPUs have no gpu_busy_percent. What both drivers do expose, readable
-# without root, is a running total of the time the render GT has spent idle in
-# its RC6 power state; load is the share of the interval it did not. That is
-# how busy the GT was kept rather than intel_gpu_top's per-engine figure (which
-# needs perf and so root), but it tracks real use closely. The current clock is
-# in MHz here, not in a hwmon freq1_input.
-intel_idle_for() {
-  local card=$1 dev=$2 driver=$3
-  if [[ $driver == xe ]]; then
-    printf '%s' "$dev/tile0/gt0/gtidle/idle_residency_ms"
-  elif [[ -r $card/gt/gt0/rc6_residency_ms ]]; then
-    printf '%s' "$card/gt/gt0/rc6_residency_ms"
-  else
-    printf '%s' "$card/power/rc6_residency_ms"
-  fi
-}
-
 intel_clock_for() {
   local card=$1 dev=$2 driver=$3
   if [[ $driver == xe ]]; then
@@ -374,10 +357,10 @@ gpu_shares_system_memory() {
 }
 
 gpu_entries=()
-# Cards whose load can only be derived from idle time. They go after NVIDIA:
+# Intel cards sampled through DRM client counters. They go after NVIDIA:
 # on a hybrid laptop the iGPU used to be skipped outright, and "auto" should
 # keep picking the discrete card it picked before.
-idle_entries=()
+intel_entries=()
 
 for card in "$drm_root"/card[0-9]*; do
   # Connectors are siblings named card1-DP-1; only the card itself has a device.
@@ -386,11 +369,13 @@ for card in "$drm_root"/card[0-9]*; do
   [[ -d $dev ]] || continue
 
   driver=$(sed -n 's/^DRIVER=//p' "$dev/uevent" 2>/dev/null | head -1)
+  intel=0
 
   # A headless Intel card is a render-offload dGPU that powers itself down
   # when idle. Its hwmon reads wake it and restart the autosuspend timer, so
   # sampling it every tick keeps it in D0 for good (~11 W on an Arc A370M).
   if [[ $driver == i915 || $driver == xe ]]; then
+    intel=1
     connectors=("$card"-*)
     [[ -e ${connectors[0]} ]] || continue
   fi
@@ -422,26 +407,23 @@ for card in "$drm_root"/card[0-9]*; do
     entry+="$(field_path clockPath "$hw/freq1_input")"
   fi
   [[ $driver == asahi && $entry != *tempPath* ]] && entry+="$(field_path tempPath "$(asahi_gpu_temp)")"
-  if [[ $driver == i915 || $driver == xe ]]; then
-    entry+="$(field_path idlePath "$(intel_idle_for "$card" "$dev" "$driver")")"
+  if ((intel)); then
     entry+="$(field_path clockMhzPath "$(intel_clock_for "$card" "$dev" "$driver")")"
-    # Reading the residency counter takes a runtime-PM reference, so a GT that
-    # has suspended (screen blanked) would be woken on every tick. The widget
-    # checks this first; runtime_status itself never wakes the device.
+    # Check runtime status before reading clocks or engine counters.
     entry+="$(field_path pmStatusPath "$dev/power/runtime_status")"
   fi
   entry=${entry%, }
   entry+="}"
 
   # A card that reports neither load nor temperature is not worth a slot.
-  [[ $entry == *busyPath* || $entry == *idlePath* || $entry == *tempPath* ]] || continue
+  [[ $entry == *busyPath* || $entry == *tempPath* ]] || ((intel)) || continue
 
   # Cards that report load sort first: on a laptop with an iGPU and a dGPU the
   # one with a busy counter is the one the user means by "GPU".
   if [[ $entry == *busyPath* ]]; then
     gpu_entries=("$entry" "${gpu_entries[@]+"${gpu_entries[@]}"}")
-  elif [[ $entry == *idlePath* ]]; then
-    idle_entries+=("$entry")
+  elif ((intel)); then
+    intel_entries+=("$entry")
   else
     gpu_entries+=("$entry")
   fi
@@ -485,7 +467,7 @@ if [[ -n $nv_bin ]]; then
   done <<<"$nv_names"
 fi
 
-gpu_entries+=("${idle_entries[@]+"${idle_entries[@]}"}")
+gpu_entries+=("${intel_entries[@]+"${intel_entries[@]}"}")
 
 # Installed RAM: the DMI memory-device sizes, readable without root through
 # udev's database. Empty when unavailable; the consumer then keeps MemTotal.

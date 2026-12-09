@@ -71,10 +71,10 @@ Panel {
   readonly property bool showTopProcs: boolSetting("showTopProcs", true)
 
   // Whether the selected card exposes a load counter at all: a busy percentage,
-  // Intel's idle residency, VRAM, or nvidia-smi. A -1 reading alone is not
+  // Intel engine utilization, VRAM, or nvidia-smi. A -1 reading alone is not
   // proof of absence — it also means "not sampled yet", which would otherwise
   // flip a load card into its temperature cell for the first sample.
-  readonly property bool gpuHasCounter: hw.hasGpu && !!(hw.gpuInfo.busyPath || hw.gpuInfo.idlePath
+  readonly property bool gpuHasCounter: hw.hasGpu && !!(hw.gpuInfo.busyPath || hw.intelDrmCard
     || hw.gpuInfo.vramTotalPath || hw.gpuIsNvidia)
 
   readonly property var itemOrder: {
@@ -497,7 +497,8 @@ Panel {
 
     if (hw.hasGpu) {
       lines.push("")
-      var gpu = "GPU  " + Model.formatPercent(hw.gpuPercent)
+      var gpu = (hw.intelDrmCard !== "" ? "GPU (busiest engine)  " : "GPU  ")
+        + Model.formatPercent(hw.gpuPercent)
       if (hw.gpuTempC > 0) gpu += "  ·  " + Model.formatTemp(hw.gpuTempC, fahrenheit)
       if (hw.gpuWatts >= 0) gpu += "  ·  " + Model.formatWatts(hw.gpuWatts)
       lines.push(gpu)

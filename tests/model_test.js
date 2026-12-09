@@ -64,34 +64,19 @@ const intel = parseProbe(JSON.stringify({
   cpu: {},
   gpus: [{
     kind: "i915", name: "Iris Xe", card: "card0",
-    idlePath: "/sys/class/drm/card0/gt/gt0/rc6_residency_ms",
     clockMhzPath: "/sys/class/drm/card0/gt/gt0/rps_act_freq_mhz",
     pmStatusPath: "/sys/class/drm/card0/device/power/runtime_status"
   }]
 }))
-assert.equal(intel.gpus[0].idlePath, "/sys/class/drm/card0/gt/gt0/rc6_residency_ms")
 assert.equal(intel.gpus[0].clockMhzPath, "/sys/class/drm/card0/gt/gt0/rps_act_freq_mhz")
 assert.equal(intel.gpus[0].pmStatusPath, "/sys/class/drm/card0/device/power/runtime_status")
 
 const evil = parseProbe(JSON.stringify({
   cpu: {},
-  gpus: [{ kind: "i915", idlePath: "/etc/passwd" }, { kind: "i915", idlePath: "/sys/../etc/x" }]
+  gpus: [{ kind: "i915", pmStatusPath: "/etc/passwd" }, { kind: "i915", pmStatusPath: "/sys/../etc/x" }]
 }))
-assert.equal(evil.gpus[0].idlePath, undefined)
-assert.equal(evil.gpus[1].idlePath, undefined)
-
-assert.equal(gpuBusyFromIdle(null, { idleMs: 1, atMs: 1000 }), -1)
-assert.equal(gpuBusyFromIdle({ idleMs: 0, atMs: 0 }, { idleMs: 1500, atMs: 2000 }), 25)
-assert.equal(gpuBusyFromIdle({ idleMs: 5000, atMs: 0 }, { idleMs: 100, atMs: 2000 }), -1)
-assert.equal(gpuBusyFromIdle({ idleMs: 0, atMs: 0 }, { idleMs: 2500, atMs: 2000 }), 0)
-assert.equal(gpuBusyFromIdle({ idleMs: 0, atMs: 1000 }, { idleMs: 0, atMs: 1000 }), -1)
-// Sub-resolution window: same-tick resample must not divide into 0/100%.
-assert.equal(gpuBusyFromIdle({ idleMs: 100, atMs: 0 }, { idleMs: 100, atMs: 1 }, 5000), -1)
-assert.equal(gpuBusyFromIdle({ idleMs: 100, atMs: 0 }, { idleMs: 101, atMs: 2 }, 5000), -1)
-assert.equal(gpuBusyFromIdle({ idleMs: 0, atMs: 0 }, { idleMs: 250, atMs: 1000 }, 5000), 75)
-// Suspend/resume: counter frozen, wall jumped — must re-baseline, not print 100%.
-assert.equal(gpuBusyFromIdle({ idleMs: 5000, atMs: 0 }, { idleMs: 5000, atMs: 3600000 }, 5000), -1)
-assert.equal(gpuBusyFromIdle({ idleMs: 0, atMs: 0 }, { idleMs: 1500, atMs: 2000 }, 5000), 25)
+assert.equal(evil.gpus[0].pmStatusPath, undefined)
+assert.equal(evil.gpus[1].pmStatusPath, undefined)
 
 // Apple GPU powered down reads ~0: hold the last real reading within the window, then unknown.
 assert.equal(steadyGpuTemp("asahi", 2.2, -1, 0, 1000), -1)

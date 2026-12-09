@@ -14,6 +14,7 @@ below is the map of what is covered, and the runner prints the actual count
 per file on every invocation):
 
   tests/hw_probe_test.py          — hw-probe bounds its nvidia-smi child
+  tests/intel_gpu_load_test.py    — Intel DRM client and engine accounting
   tests/proc_top_test.py          — worker bounds; no-label persistence; the
                                     runtime-dir refusal (unset/empty/relative
                                     XDG_RUNTIME_DIR -> disabled, never the
@@ -45,8 +46,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-PYTHON_FILES = ["hw_probe_test.py", "proc_top_test.py", "service_cancel_test.py",
-                "startup_purge_test.py", "floor_split_test.py"]
+PYTHON_FILES = ["hw_probe_test.py", "intel_gpu_load_test.py", "proc_top_test.py",
+                "service_cancel_test.py", "startup_purge_test.py", "floor_split_test.py"]
 
 DESCRIPTIONS = {
     "test_close_mid_sample_discards_late_result":
