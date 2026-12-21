@@ -547,13 +547,20 @@ function parseProcTop(raw, maxN) {
     if (count > 4096) count = 4096
     var rssKib = Math.floor(toNumberSafe(p.rssKib, -1))
     if (rssKib < 0 || rssKib > 68719476736) continue
+    var gpuMemKib = Math.floor(toNumberSafe(p.gpuMemKib, 0))
+    if (!isFinite(gpuMemKib) || gpuMemKib < 0 || gpuMemKib > 68719476736) gpuMemKib = 0
+    var rawGpuTag = typeof p.gpuTag === "string" ? String(p.gpuTag) : ""
+    var gpuTag = cleanString(rawGpuTag.replace(/[\r\n\t]/g, " "), 24) || ""
     out.rows.push({
       pid: pid,
       name: name,
       count: count,
       cpu: clamp(toNumberSafe(p.cpu, 0), 0, 100),
       rssKib: rssKib,
-      memPct: clamp(toNumberSafe(p.memPct, 0), 0, 100)
+      memPct: clamp(toNumberSafe(p.memPct, 0), 0, 100),
+      gpu: clamp(toNumberSafe(p.gpu, 0), 0, 100),
+      gpuMemKib: gpuMemKib,
+      gpuTag: gpuTag
     })
   }
   return out

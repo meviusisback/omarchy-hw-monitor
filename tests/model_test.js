@@ -332,3 +332,23 @@ assert.equal(ramBreakdown(null, 0, 0, 0, 0, true), null)
   assert.equal(mixColor(frostUrgent, frostInk, NaN).r, frostUrgent.r)
   assert.equal(Number.isFinite(onInkSide(frostUrgent, frostInk, true).r), true)
 }
+
+// --- parseProcTop GPU fields -------------------------------------------------
+{
+  const parsed = parseProcTop(JSON.stringify({
+    token: 7,
+    groupedBy: "scope",
+    procs: [
+      { pid: 42, name: "blender", count: 2, cpu: 15.2, rssKib: 409600, memPct: 2.5, gpu: 64.5, gpuMemKib: 1048576, gpuTag: "NVIDIA" },
+      { pid: 99, name: "idle", count: 1, cpu: 0, rssKib: 1024, memPct: 0.1, gpu: 150, gpuMemKib: -5, gpuTag: "bad\nline" }
+    ]
+  }), 6)
+  assert.equal(parsed.token, 7)
+  assert.equal(parsed.rows.length, 2)
+  assert.equal(parsed.rows[0].gpu, 64.5)
+  assert.equal(parsed.rows[0].gpuMemKib, 1048576)
+  assert.equal(parsed.rows[0].gpuTag, "NVIDIA")
+  assert.equal(parsed.rows[1].gpu, 100)
+  assert.equal(parsed.rows[1].gpuMemKib, 0)
+  assert.equal(parsed.rows[1].gpuTag, "bad line")
+}

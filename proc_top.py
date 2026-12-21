@@ -37,6 +37,7 @@ import math
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -49,7 +50,7 @@ MERGE_CANDIDATES = 256
 SCAN_HOSTS_CAP = 4096
 NAME_MAX = 48
 SNAP_GAP_S = 0.4
-SORTS = ("ram", "cpu")
+SORTS = ("ram", "cpu", "gpu")
 GROUPEDS = ("none", "scope", "comm")
 
 # Identità app dal cgroup (verità misurata su host Hyprland/systemd, non presunta):
@@ -226,7 +227,231 @@ def mergeable(shorter, longer):
     return any(longer.startswith(shorter + sep) for sep in ("-", "_", "."))
 
 
-def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
+def _parse_drm_size_kib(val_str):
+    parts = val_str.strip().split()
+    if not parts:
+        return 0
+    try:
+        num = int(parts[0])
+    except ValueError:
+        return 0
+    if num <= 0:
+        return 0
+    unit = parts[1].lower() if len(parts) > 1 else "b"
+    if unit in ("kib", "kb"):
+        return num
+    if unit in ("mib", "mb"):
+        return num * 1024
+    if unit in ("gib", "gb"):
+        return num * 1048576
+    if unit == "b":
+        return num // 1024
+    return num
+
+
+def _driver_gpu_tag(drv):
+    if drv in ("i915", "xe"):
+        return "Intel"
+    if drv == "amdgpu":
+        return "AMD"
+    if drv in ("nvidia", "nvidia-drm"):
+        return "NVIDIA"
+    return "GPU" if drv else ""
+
+
+def _combine_gpu_tags(tags):
+    ordered = []
+    for t in tags:
+        if not t:
+            continue
+        for part in str(t).split("+"):
+            if part and part not in ordered:
+                ordered.append(part)
+    return "+".join(ordered)
+
+
+def sample_drm_pids(pids, want_mem=True):
+    """Scan /proc/<pid>/fd and fdinfo for DRM clients and /dev/nvidia FDs.
+    Returns (drm_ns_by_pid, drm_mem_kib_by_pid, drm_tag_by_pid, nv_open_pids).
+    Deduplicates by (drm-driver, drm-client-id) per process.
+    """
+    drm_ns = {}
+    drm_mem = {}
+    drm_tag = {}
+    nv_open = set()
+    os_listdir = os.listdir
+    os_readlink = os.readlink
+    for pid in pids:
+        fd_dir = "/proc/%d/fd" % pid
+        try:
+            fds = os_listdir(fd_dir)
+        except OSError:
+            continue
+        seen_clients = set()
+        pid_ns = 0
+        pid_mem = 0
+        tags = []
+        has_nv_fd = False
+        for fd in fds:
+            try:
+                target = os_readlink("%s/%s" % (fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("/dev/nvidia"):
+                has_nv_fd = True
+                continue
+            if not target.startswith("/dev/dri/"):
+                continue
+            try:
+                with open("/proc/%d/fdinfo/%s" % (pid, fd), "r",
+                          encoding="utf-8", errors="replace") as fh:
+                    info = fh.read(4096)
+            except OSError:
+                continue
+            if "drm-" not in info:
+                continue
+            drv = ""
+            cid = None
+            eng_ns = 0
+            res_kib = 0
+            tot_kib = 0
+            for line in info.splitlines():
+                if not line.startswith("drm-"):
+                    continue
+                if line.startswith("drm-client-id:"):
+                    cid = line.split(":", 1)[1].strip()
+                elif line.startswith("drm-driver:"):
+                    drv = line.split(":", 1)[1].strip()
+                elif line.startswith("drm-engine-") and not line.startswith("drm-engine-capacity-"):
+                    val = line.split(":", 1)[1].strip().split()
+                    if val and val[0].isdigit():
+                        eng_ns += int(val[0])
+                elif want_mem and line.startswith(("drm-resident-system0:", "drm-resident-vram0:", "drm-resident-stolen-local0:")):
+                    res_kib += _parse_drm_size_kib(line.split(":", 1)[1])
+                elif want_mem and line.startswith(("drm-total-system0:", "drm-total-vram0:", "drm-total-stolen-local0:")):
+                    tot_kib += _parse_drm_size_kib(line.split(":", 1)[1])
+            if cid is None:
+                continue
+            ckey = (drv, cid)
+            if ckey in seen_clients:
+                continue
+            seen_clients.add(ckey)
+            c_mem = max(res_kib, tot_kib)
+            pid_ns += eng_ns
+            pid_mem += c_mem
+            if eng_ns > 0 or c_mem > 0:
+                if drv in ("nvidia-drm", "nvidia"):
+                    has_nv_fd = True
+                else:
+                    tag = _driver_gpu_tag(drv)
+                    if tag:
+                        tags.append(tag)
+        if pid_ns > 0:
+            drm_ns[pid] = pid_ns
+        if pid_mem > 0:
+            drm_mem[pid] = pid_mem
+        combined = _combine_gpu_tags(tags)
+        if combined:
+            drm_tag[pid] = combined
+        if has_nv_fd:
+            nv_open.add(pid)
+    return drm_ns, drm_mem, drm_tag, nv_open
+
+
+def is_nvidia_active():
+    """Check PCI runtime_status without waking suspended NVIDIA GPUs from RTD3."""
+    drv_dir = "/sys/bus/pci/drivers/nvidia"
+    try:
+        entries = os.listdir(drv_dir)
+    except OSError:
+        return False
+    for entry in entries:
+        if ":" not in entry:
+            continue
+        p = os.path.join(drv_dir, entry, "power", "runtime_status")
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                if fh.read().strip().lower() == "active":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def sample_nvidia_pids():
+    """Query per-process NVIDIA utilization (%) and VRAM (KiB) only while active."""
+    nv_pct = {}
+    nv_mem = {}
+    nv_pids = set()
+    if not is_nvidia_active():
+        return nv_pct, nv_mem, nv_pids
+    nv_bin = "/usr/bin/nvidia-smi"
+    if not os.path.exists(nv_bin):
+        return nv_pct, nv_mem, nv_pids
+    env = {"LC_ALL": "C", "LANG": "C", "PATH": "/usr/bin:/bin"}
+    try:
+        proc = subprocess.run(
+            [nv_bin, "pmon", "-c", "1", "-s", "um"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=1.5,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            for line in proc.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 10 and parts[1].isdigit():
+                    pid = int(parts[1])
+                    sm = int(parts[3]) if parts[3].isdigit() else 0
+                    enc = int(parts[5]) if parts[5].isdigit() else 0
+                    dec = int(parts[6]) if parts[6].isdigit() else 0
+                    fb_mib = int(parts[9]) if parts[9].isdigit() else 0
+                    pct = float(min(100, max(sm, enc, dec)))
+                    nv_pct[pid] = max(nv_pct.get(pid, 0.0), pct)
+                    if fb_mib > 0:
+                        nv_mem[pid] = max(nv_mem.get(pid, 0), fb_mib * 1024)
+                    nv_pids.add(pid)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    try:
+        proc2 = subprocess.run(
+            [nv_bin, "--query-compute-apps=pid,used_gpu_memory", "--format=csv,noheader,nounits"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=1.5,
+            text=True,
+        )
+        if proc2.returncode == 0 and proc2.stdout:
+            for line in proc2.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) >= 2 and parts[0].isdigit():
+                    pid = int(parts[0])
+                    try:
+                        used_mib = int(float(parts[1]))
+                    except ValueError:
+                        used_mib = 0
+                    if used_mib > 0:
+                        nv_mem[pid] = max(nv_mem.get(pid, 0), used_mib * 1024)
+                    nv_pids.add(pid)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return nv_pct, nv_mem, nv_pids
+
+
+def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group, gpu_info=None):
+    gpu_pct_map = gpu_info.get("pct", {}) if gpu_info else {}
+    gpu_mem_map = gpu_info.get("mem", {}) if gpu_info else {}
+    gpu_tag_map = gpu_info.get("tag", {}) if gpu_info else {}
     if not group:
         rows = []
         inv_sys = (100.0 / sys_delta) if sys_delta > 0 else 0.0
@@ -243,14 +468,19 @@ def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
             mem_pct = rss_kib * inv_mem
             if mem_pct > 100.0:
                 mem_pct = 100.0
-            rows.append({
+            row = {
                 "pid": pid,
                 "name": comm,
                 "count": 1,
                 "cpu": round(cpu, 1),
                 "rssKib": int(rss_kib),
                 "memPct": round(mem_pct, 1),
-            })
+            }
+            if gpu_info is not None:
+                row["gpu"] = round(max(0.0, min(100.0, float(gpu_pct_map.get(pid, 0.0)))), 1)
+                row["gpuMemKib"] = int(max(0, gpu_mem_map.get(pid, 0)))
+                row["gpuTag"] = str(gpu_tag_map.get(pid, ""))
+            rows.append(row)
         return rows, "none"
 
     per_pid = []
@@ -271,6 +501,9 @@ def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
             "ident": app_identity(cg) if group else "",
             "cpu": cpu,
             "rssKib": rss_kib,
+            "gpu": max(0.0, min(100.0, float(gpu_pct_map.get(pid, 0.0)))),
+            "gpuMemKib": int(max(0, gpu_mem_map.get(pid, 0))),
+            "gpuTag": str(gpu_tag_map.get(pid, "")),
         })
 
     identified = [p for p in per_pid if p["ident"]]
@@ -308,26 +541,43 @@ def build_rows(snap_a, snap_b, sys_delta, mem_total, page_kib, group):
         procs = [m for _lab, m in members]
         if len(procs) == 1:
             m = procs[0]
-            rows.append({
+            row = {
                 "pid": m["pid"],
                 "name": m["comm"],
                 "count": 1,
                 "cpu": round(m["cpu"], 1),
                 "rssKib": int(m["rssKib"]),
                 "memPct": 0.0,
-            })
+            }
+            if gpu_info is not None:
+                row["gpu"] = round(m["gpu"], 1)
+                row["gpuMemKib"] = int(m["gpuMemKib"])
+                row["gpuTag"] = m["gpuTag"]
+            rows.append(row)
         else:
-            rows.append({
-                "pid": max(procs, key=lambda m: m["rssKib"])["pid"],
+            lead = (
+                max(procs, key=lambda m: (m["gpu"], m["gpuMemKib"], m["rssKib"]))
+                if gpu_info is not None
+                else max(procs, key=lambda m: m["rssKib"])
+            )
+            row = {
+                "pid": lead["pid"],
                 "name": display,
                 "count": len(procs),
                 "cpu": round(sum(m["cpu"] for m in procs), 1),
                 "rssKib": int(sum(m["rssKib"] for m in procs)),
                 "memPct": 0.0,
-            })
+            }
+            if gpu_info is not None:
+                row["gpu"] = round(min(100.0, sum(m["gpu"] for m in procs)), 1)
+                row["gpuMemKib"] = int(sum(m["gpuMemKib"] for m in procs))
+                row["gpuTag"] = _combine_gpu_tags(m["gpuTag"] for m in procs)
+            rows.append(row)
 
     for r in rows:
         r["cpu"] = max(0.0, min(100.0, r["cpu"]))
+        if gpu_info is not None:
+            r["gpu"] = max(0.0, min(100.0, r["gpu"]))
         mem_pct = (100.0 * r["rssKib"] / mem_total) if mem_total > 0 else 0.0
         r["memPct"] = round(max(0.0, min(100.0, mem_pct)), 1)
     return rows, grouped_by
@@ -1025,23 +1275,50 @@ def main(argv):
     prev_snap = cache.get("_snap")
     used_cached_snap = False
 
+    want_gpu = (sort == "gpu")
+    drm_ns_a = {}
+    drm_ns_b = {}
+    drm_mem_b = {}
+    drm_tag_b = {}
+    nv_open_b = set()
+    drm_elapsed_ns = 0
+
     if isinstance(prev_snap, dict):
         snap_age = now - _as_float(prev_snap.get("ts"))
-        if 0.0 <= snap_age <= SNAP_CACHE_MAX_AGE:
+        prev_drm = prev_snap.get("drm")
+        drm_cache_ok = (not want_gpu) or isinstance(prev_drm, dict)
+        if 0.0 <= snap_age <= SNAP_CACHE_MAX_AGE and drm_cache_ok:
             sys_b = read_sys_total()
             snap_b = snapshot_pids(group)
+            if want_gpu:
+                drm_ns_b, drm_mem_b, drm_tag_b, nv_open_b = sample_drm_pids(snap_b.keys(), want_mem=True)
             prev_sys = _as_int(prev_snap.get("sys"))
             prev_cpus = prev_snap.get("cpus") or {}
             prev_base_sys = _as_int(prev_snap.get("prev_sys"))
             prev_base_cpus = prev_snap.get("prev_cpus") or {}
-            if sys_b - prev_sys < 5 and prev_base_sys and prev_base_cpus:
+            prev_base_drm = prev_snap.get("prev_drm")
+            prev_base_ts = _as_float(prev_snap.get("prev_ts"))
+            use_prev_base = (
+                sys_b - prev_sys < 5
+                and prev_base_sys
+                and prev_base_cpus
+                and ((not want_gpu) or (isinstance(prev_base_drm, dict) and prev_base_ts > 0))
+            )
+            if use_prev_base:
                 base_sys = prev_base_sys
                 base_cpus = prev_base_cpus
+                base_drm = prev_base_drm
+                base_ts = prev_base_ts
             else:
                 base_sys = prev_sys
                 base_cpus = prev_cpus
-            if sys_b >= base_sys > 0 and isinstance(base_cpus, dict) and base_cpus:
+                base_drm = prev_drm
+                base_ts = _as_float(prev_snap.get("ts"))
+            if sys_b >= base_sys > 0 and isinstance(base_cpus, dict) and base_cpus and ((not want_gpu) or now > base_ts):
                 sys_delta = sys_b - base_sys
+                if want_gpu:
+                    drm_elapsed_ns = int((now - base_ts) * 1e9)
+                    drm_ns_a = {_as_int(k): _as_int(v) for k, v in base_drm.items()}
                 snap_a = {_as_int(k): (_as_int(v), 0, "", 0, "")
                           for k, v in base_cpus.items()}
                 # Pid nati dopo la baseline: 0% invece di sparire dal panel.
@@ -1049,39 +1326,104 @@ def main(argv):
                     if pid not in snap_a:
                         snap_a[pid] = (values[0], 0, "", 0, "")
                 if snap_age >= 1.5:
-                    cache["_snap"] = {
+                    new_snap = {
                         "ts": now,
                         "sys": sys_b,
                         "cpus": {str(pid): vals[0] for pid, vals in snap_b.items()},
                         "prev_sys": base_sys,
                         "prev_cpus": base_cpus,
                     }
+                    if want_gpu:
+                        new_snap["drm"] = {str(pid): ns for pid, ns in drm_ns_b.items()}
+                        new_snap["prev_ts"] = base_ts
+                        new_snap["prev_drm"] = base_drm
+                    cache["_snap"] = new_snap
                 used_cached_snap = True
 
     if not used_cached_snap:
+        t0 = time.monotonic()
         sys_a = read_sys_total()
         snap_a = snapshot_pids(group)
+        if want_gpu:
+            drm_ns_a, _, _, _ = sample_drm_pids(snap_a.keys(), want_mem=False)
         time.sleep(SNAP_GAP_S)
+        t1 = time.monotonic()
         now = time.time()
         sys_b = read_sys_total()
         snap_b = snapshot_pids(group)
+        if want_gpu:
+            drm_ns_b, drm_mem_b, drm_tag_b, nv_open_b = sample_drm_pids(snap_b.keys(), want_mem=True)
+            drm_elapsed_ns = max(1, int((t1 - t0) * 1e9))
         sys_delta = sys_b - sys_a
         # Stessa regola del ramo in cache: un processo appena nato compare a 0%.
         for pid, values in snap_b.items():
             if pid not in snap_a:
                 snap_a[pid] = (values[0], 0, "", 0, "")
-        cache["_snap"] = {
+        new_snap = {
             "ts": now,
             "sys": sys_b,
             "cpus": {str(pid): vals[0] for pid, vals in snap_b.items()},
             "prev_sys": sys_a,
             "prev_cpus": {str(pid): vals[0] for pid, vals in snap_a.items()},
         }
+        if want_gpu:
+            new_snap["drm"] = {str(pid): ns for pid, ns in drm_ns_b.items()}
+            new_snap["prev_ts"] = now - (t1 - t0)
+            new_snap["prev_drm"] = {str(pid): ns for pid, ns in drm_ns_a.items()}
+        cache["_snap"] = new_snap
+
+    gpu_info = None
+    if want_gpu:
+        nv_pct_map, nv_mem_map, nv_smi_pids = sample_nvidia_pids()
+        all_gpu_pids = (
+            set(drm_ns_b.keys())
+            | set(drm_mem_b.keys())
+            | set(drm_tag_b.keys())
+            | nv_open_b
+            | nv_smi_pids
+        )
+        gpu_pct_combined = {}
+        gpu_mem_combined = {}
+        gpu_tag_combined = {}
+        for pid in all_gpu_pids:
+            d_ns_b = drm_ns_b.get(pid, 0)
+            d_ns_a = drm_ns_a.get(pid, d_ns_b)
+            d_delta = max(0, d_ns_b - d_ns_a)
+            d_pct = min(100.0, (100.0 * d_delta / drm_elapsed_ns)) if drm_elapsed_ns > 0 else 0.0
+            n_pct = nv_pct_map.get(pid, 0.0)
+            gpu_pct_combined[pid] = min(100.0, d_pct + n_pct)
+            gpu_mem_combined[pid] = drm_mem_b.get(pid, 0) + nv_mem_map.get(pid, 0)
+            tags = []
+            if drm_tag_b.get(pid):
+                tags.append(drm_tag_b[pid])
+            if (pid in nv_smi_pids) or (pid in nv_open_b):
+                tags.append("NVIDIA")
+            combined_tag = _combine_gpu_tags(tags)
+            if combined_tag:
+                gpu_tag_combined[pid] = combined_tag
+        gpu_info = {
+            "pct": gpu_pct_combined,
+            "mem": gpu_mem_combined,
+            "tag": gpu_tag_combined,
+        }
 
     rows, grouped_by = build_rows(snap_a, snap_b, sys_delta, mem_total,
-                                  page_kib, group)
-    key = (lambda r: r["rssKib"]) if sort == "ram" else (lambda r: r["cpu"])
-    rows.sort(key=key, reverse=True)
+                                  page_kib, group, gpu_info=gpu_info)
+    if sort == "gpu":
+        gpu_rows = [
+            r for r in rows
+            if r.get("gpu", 0) > 0 or r.get("gpuMemKib", 0) > 0 or r.get("gpuTag", "") != ""
+        ]
+        if gpu_rows:
+            rows = gpu_rows
+        rows.sort(
+            key=lambda r: (r.get("gpu", 0.0), r.get("gpuMemKib", 0), r["cpu"], r["rssKib"]),
+            reverse=True,
+        )
+    elif sort == "cpu":
+        rows.sort(key=lambda r: r["cpu"], reverse=True)
+    else:
+        rows.sort(key=lambda r: r["rssKib"], reverse=True)
     top_rows = rows[:top_n]
     if not group:
         deadline = time.monotonic() + MEM_SCAN_BUDGET_S

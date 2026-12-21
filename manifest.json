@@ -134,10 +134,11 @@
         "label": "Top process metric",
         "options": [
           "ram",
-          "cpu"
+          "cpu",
+          "gpu"
         ],
         "defaultValue": "ram",
-        "description": "Sort top processes by RAM or CPU load."
+        "description": "Sort top processes by RAM, CPU, or GPU load."
       },
       {
         "key": "topProcGroup",

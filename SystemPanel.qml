@@ -1130,6 +1130,15 @@ KeyboardPanel {
               }
 
               ModeChip {
+                id: sortGpuChip
+                label: "GPU"
+                visible: hw.hasGpu
+                selected: hw.topProcSort === "gpu"
+                anchors.verticalCenter: parent.verticalCenter
+                onPicked: root.persistSetting("topProcSort", "gpu")
+              }
+
+              ModeChip {
                 id: groupChip
                 label: "Group"
                 selected: hw.topProcGroup
@@ -1138,7 +1147,7 @@ KeyboardPanel {
               }
 
               Item {
-                width: Math.max(0, parent.width - procTopIcon.implicitWidth - parent.children[1].implicitWidth - sortRamChip.implicitWidth - sortCpuChip.implicitWidth - groupChip.implicitWidth - procTopStamp.implicitWidth - parent.spacing * 6)
+                width: Math.max(0, parent.width - procTopIcon.implicitWidth - parent.children[1].implicitWidth - sortRamChip.implicitWidth - sortCpuChip.implicitWidth - (sortGpuChip.visible ? sortGpuChip.implicitWidth + parent.spacing : 0) - groupChip.implicitWidth - procTopStamp.implicitWidth - parent.spacing * 6)
                 height: 1
               }
 
@@ -1146,7 +1155,7 @@ KeyboardPanel {
                 id: procTopStamp
                 textFormat: Text.PlainText
                 text: {
-                  var metric = hw.topProcSort === "cpu" ? "by CPU" : "by RAM"
+                  var metric = hw.topProcSort === "gpu" ? "by GPU" : (hw.topProcSort === "cpu" ? "by CPU" : "by RAM")
                   if (hw.procTopTime === "") return metric
                   return metric + " \u00b7 " + hw.procTopTime
                 }
@@ -1174,11 +1183,17 @@ KeyboardPanel {
 
                   readonly property int total: hw.topProcs.length
                   readonly property bool sortCpu: hw.topProcSort === "cpu"
+                  readonly property bool sortGpu: hw.topProcSort === "gpu"
                   readonly property real topRss: total > 0 ? Math.max(1, hw.topProcs[0].rssKib) : 1
                   readonly property real topCpu: total > 0 ? Math.max(0, hw.topProcs[0].cpu) : 0
+                  readonly property real topGpu: total > 0 ? Math.max(0, hw.topProcs[0].gpu || 0) : 0
+                  readonly property real topGpuMem: total > 0 ? Math.max(0, hw.topProcs[0].gpuMemKib || 0) : 0
                   readonly property bool useCpuBars: sortCpu && topCpu > 0
-                  readonly property real metricVal: sortCpu ? modelData.cpu : modelData.memPct
-                  readonly property real shareD: useCpuBars ? modelData.cpu / Math.max(1, topCpu) : modelData.rssKib / topRss
+                  readonly property real metricVal: sortGpu ? (modelData.gpu || 0) : (sortCpu ? modelData.cpu : modelData.memPct)
+                  readonly property real shareD: sortGpu
+                    ? (topGpu > 0 ? (modelData.gpu || 0) / Math.max(1, topGpu)
+                      : (topGpuMem > 0 ? (modelData.gpuMemKib || 0) / Math.max(1, topGpuMem) : modelData.rssKib / topRss))
+                    : (useCpuBars ? modelData.cpu / Math.max(1, topCpu) : modelData.rssKib / topRss)
                   readonly property real rankSev: total > 1 ? (1 - index / (total - 1)) : 1
                   readonly property real combinedSev: Math.max(0.35 + 0.65 * rankSev,
                     Model.severity(metricVal, root.warnPercent, root.criticalPercent))
@@ -1214,7 +1229,18 @@ KeyboardPanel {
                       id: procFigs
                       textFormat: Text.PlainText
                       anchors.verticalCenter: parent.verticalCenter
-                      text: Model.formatGib(Model.gibFromKib(modelData.rssKib)) + "G \u00b7 CPU " + Math.round(modelData.cpu) + "%"
+                      text: {
+                        if (sortGpu) {
+                          var parts = []
+                          if (modelData.gpuTag) parts.push(modelData.gpuTag)
+                          parts.push("GPU " + Math.round(modelData.gpu || 0) + "%")
+                          if ((modelData.gpuMemKib || 0) > 0) {
+                            parts.push(Model.formatGib(Model.gibFromKib(modelData.gpuMemKib)) + "G")
+                          }
+                          return parts.join(" \u00b7 ")
+                        }
+                        return Model.formatGib(Model.gibFromKib(modelData.rssKib)) + "G \u00b7 CPU " + Math.round(modelData.cpu) + "%"
+                      }
                       color: sevColor
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption

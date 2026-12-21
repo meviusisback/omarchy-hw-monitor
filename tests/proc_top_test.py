@@ -347,5 +347,41 @@ class TestRuntimeDirRefusal(RuntimeDirFixture):
         self.assertNotEqual(base, "relative/path")
 
 
+class GpuSortHelpersTest(unittest.TestCase):
+    def test_parse_drm_size_kib_units(self):
+        self.assertEqual(proc_top._parse_drm_size_kib("2048 B"), 2)
+        self.assertEqual(proc_top._parse_drm_size_kib("512 KiB"), 512)
+        self.assertEqual(proc_top._parse_drm_size_kib("4 MiB"), 4096)
+        self.assertEqual(proc_top._parse_drm_size_kib("1 GiB"), 1048576)
+        self.assertEqual(proc_top._parse_drm_size_kib("invalid"), 0)
+
+    def test_combine_gpu_tags_deduplicates_preserving_order(self):
+        self.assertEqual(proc_top._combine_gpu_tags(["Intel", "NVIDIA", "Intel"]), "Intel+NVIDIA")
+        self.assertEqual(proc_top._combine_gpu_tags(["", None, "AMD"]), "AMD")
+        self.assertEqual(proc_top._combine_gpu_tags([]), "")
+
+    def test_build_rows_populates_and_aggregates_gpu_fields(self):
+        snap_a = {
+            10: (100, 1000, "blender", 1, "0::/user.slice/app-blender.scope"),
+            11: (200, 500, "blender", 10, "0::/user.slice/app-blender.scope"),
+        }
+        snap_b = {
+            10: (120, 1000, "blender", 1, "0::/user.slice/app-blender.scope"),
+            11: (230, 500, "blender", 10, "0::/user.slice/app-blender.scope"),
+        }
+        gpu_info = {
+            "pct": {10: 12.5, 11: 30.0},
+            "mem": {10: 512000, 11: 1024000},
+            "tag": {10: "Intel", 11: "NVIDIA"},
+        }
+        rows, _ = proc_top.build_rows(snap_a, snap_b, 1000, 16000000, 4, True, gpu_info=gpu_info)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["pid"], 11)
+        self.assertEqual(row["gpu"], 42.5)
+        self.assertEqual(row["gpuMemKib"], 1536000)
+        self.assertEqual(row["gpuTag"], "Intel+NVIDIA")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

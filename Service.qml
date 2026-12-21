@@ -132,7 +132,8 @@ Item {
   readonly property int topProcCount: intSetting("topProcCount", 6, 3, 12)
   readonly property string topProcSort: {
     var want = String(setting("topProcSort", "ram")).trim().toLowerCase()
-    return want === "cpu" ? "cpu" : "ram"
+    if (want === "cpu" || want === "gpu") return want
+    return "ram"
   }
   readonly property bool topProcGroup: {
     var value = setting("topProcGroup", true)
